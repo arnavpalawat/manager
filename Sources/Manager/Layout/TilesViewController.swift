@@ -61,9 +61,14 @@ final class TilesViewController: NSViewController {
     }
 
     private func start(_ pane: TilePane) {
-        (pane as? TermPane)?.start(
-            environment: EnvBuilder.build(base: ProcessInfo.processInfo.environment, global: globalEnv,
-                                          appendPath: Bundle.main.executableURL?.deletingLastPathComponent().path))
+        guard let term = pane as? TermPane else { return }
+        let base = ProcessInfo.processInfo.environment
+        // Shell integration so `claude` launched here uses this terminal's model.
+        let session = ModelCoordinator.shared.sessionEnvironment(
+            for: term.paneID, shell: TermPane.loginShell, base: base, globalEnv: globalEnv)
+        term.start(environment: EnvBuilder.build(
+            base: base, global: globalEnv, session: session,
+            appendPath: Bundle.main.executableURL?.deletingLastPathComponent().path))
     }
 
     private func openFirstTerminal() {

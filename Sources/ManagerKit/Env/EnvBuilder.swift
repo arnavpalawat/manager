@@ -1,6 +1,7 @@
 /// Builds the environment for every spawned terminal.
 ///
-/// Precedence (later wins): inherited process env → user's global env → terminal invariants.
+/// Precedence (later wins): inherited process env → user's global env → per-terminal
+/// session vars → app folder appended to PATH → terminal invariants.
 /// `TERM`/`COLORTERM` describe the emulator itself, so user config cannot override them.
 public enum EnvBuilder {
     public static let invariants: [String: String] = [
@@ -9,11 +10,16 @@ public enum EnvBuilder {
         "TERM_PROGRAM": "Manager",
     ]
 
-    /// `appendPath` goes at the *end* of PATH, so the app's own tools (e.g. `mgr`) are found
-    /// but can never shadow anything the user already has.
-    public static func build(base: [String: String], global: [String: String], appendPath: String? = nil) -> [String] {
+    /// - Parameter session: vars the app sets for one terminal; a nil value removes the key.
+    /// - Parameter appendPath: goes at the *end* of PATH, after the session layer, so the app's
+    ///   own tools (e.g. `mgr`) are found but can never shadow anything the user already has.
+    public static func build(base: [String: String], global: [String: String],
+                             session: [String: String?] = [:], appendPath: String? = nil) -> [String] {
         var env = base
         for (key, value) in global where isValidKey(key) {
+            env[key] = value
+        }
+        for (key, value) in session where isValidKey(key) {
             env[key] = value
         }
         if let dir = appendPath, !dir.isEmpty, !dir.contains(":") {
