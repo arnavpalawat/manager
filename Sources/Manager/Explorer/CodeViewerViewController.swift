@@ -45,6 +45,10 @@ final class CodeViewerViewController: NSViewController, NSTextViewDelegate, NSMe
         header.font = .systemFont(ofSize: 11, weight: .medium)
         header.textColor = Theme.sidebarText
         header.lineBreakMode = .byTruncatingHead
+        // Truncate instead of holding the explorer open: at the default (high) resistance a long
+        // path's full width becomes the explorer's minimum, and narrowing it collapses it instead.
+        // Below the split view items' holding priority (250), so the split always wins.
+        header.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         header.translatesAutoresizingMaskIntoConstraints = false
 
         scroll = NSScrollView()
