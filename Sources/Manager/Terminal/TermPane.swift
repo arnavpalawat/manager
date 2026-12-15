@@ -20,6 +20,11 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
     /// Called on the main thread when the shell exits.
     var onExit: ((TermPane, Int32?) -> Void)?
 
+    /// Agent tree for a Claude session running in this terminal (created once the shell starts).
+    private(set) var agents: AgentTreeAttachment?
+    /// Called when this pane's agents button is clicked.
+    var onOpenAgents: ((TermPane) -> Void)?
+
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
 
@@ -62,6 +67,9 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
             currentDirectory: spec.cwd
         )
         isRunning = true
+        let attachment = AgentTreeAttachment(shellPid: terminalView.process.shellPid, host: self)
+        attachment.onOpen = { [weak self] _ in self.map { $0.onOpenAgents?($0) } }
+        agents = attachment
         if let cmd = spec.startupCommand, !cmd.isEmpty {
             terminalView.send(txt: cmd + "\n")
         }
@@ -69,6 +77,7 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
 
     /// Kill the shell (SIGHUP to the process group via SwiftTerm).
     func shutdown() {
+        agents?.stop()
         guard isRunning else { return }
         terminalView.terminate()
         isRunning = false

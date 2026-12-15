@@ -17,6 +17,9 @@ enum SelfTest {
             await step(0.8) // let the first shell spawn
             check("starts with one pane", tiles.panes.count == 1)
             check("one shell process", childCount() == 1)
+            let firstTerm = tiles.panes.values.first as? TermPane
+            check("terminal has an agent-tree attachment", firstTerm?.agents != nil)
+            check("no agents button on a plain shell", firstTerm?.agents?.button.isHidden ?? false)
 
             tiles.splitRight(nil)
             await step(0.5)
@@ -53,6 +56,7 @@ enum SelfTest {
                 check("expected two panes before navigation checks", false)
             }
 
+            await agentTreeChecks(tiles)
             explorerChecks(main.explorer)
 
             let repo = FileManager.default.currentDirectoryPath
