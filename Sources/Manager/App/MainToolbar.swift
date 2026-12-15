@@ -6,9 +6,11 @@ import ManagerKit
 @MainActor
 final class MainToolbar: NSObject, NSToolbarDelegate {
     static let modelItem = NSToolbarItem.Identifier("claudeModel")
+    static let usageItem = NSToolbarItem.Identifier("claudeUsage")
 
     let toolbar = NSToolbar(identifier: "ManagerMainToolbar")
     let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let usageLabel = NSTextField(labelWithString: "")
     private let coordinator = ModelCoordinator.shared
 
     override init() {
@@ -21,6 +23,10 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
             + "New `claude` sessions start with it; running sessions switch their main model when their prompt is idle."
         sync()
         coordinator.onGlobalChange = { [weak self] in self?.sync() }
+        usageLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        usageLabel.textColor = .secondaryLabelColor
+        syncUsage()
+        coordinator.onUsageChange = { [weak self] in self?.syncUsage() }
 
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -31,6 +37,12 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
     private func sync() {
         popup.menu = ModelMenu.build(profiles: coordinator.profiles, globalTitle: nil)
         ModelMenu.select(coordinator.global, in: popup)
+    }
+
+    private func syncUsage() {
+        guard let usage = coordinator.usage else { usageLabel.stringValue = ""; return }
+        usageLabel.stringValue = usage.summary
+        usageLabel.toolTip = usage.details
     }
 
     @objc private func choose(_ sender: Any?) {
@@ -44,7 +56,7 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.modelItem]
+        [.flexibleSpace, Self.usageItem, Self.modelItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -53,6 +65,13 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.usageItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Usage"
+            item.paletteLabel = "Claude Usage"
+            item.view = usageLabel
+            return item
+        }
         guard id == Self.modelItem else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = "Claude"

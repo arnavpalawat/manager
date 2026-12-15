@@ -28,6 +28,10 @@ final class ModelCoordinator {
     var onGlobalChange: (() -> Void)?
     /// Opens the profile editor (set by the app delegate, which owns the window).
     var onEditProfiles: (() -> Void)?
+    /// Usage from terminals' Claude status lines; nil until `prepare()` succeeds.
+    private(set) var usage: UsageMonitor?
+    /// Refreshes the toolbar's usage label.
+    var onUsageChange: (() -> Void)?
 
     private var attachments: [PaneID: Weak] = [:]
     private struct Weak { weak var value: ModelAttachment? }
@@ -56,6 +60,10 @@ final class ModelCoordinator {
         do {
             try runtime.prepare()
             integrationReady = true
+            let monitor = UsageMonitor(directory: runtime.usageDirectory)
+            monitor.onChange = { [weak self] in self?.usageDidChange() }
+            monitor.start()
+            usage = monitor
         } catch {
             NSLog("Manager: model integration disabled, runtime dir failed: \(error)")
         }
@@ -64,6 +72,7 @@ final class ModelCoordinator {
 
     /// Call on quit, after terminals have been shut down.
     func teardown() {
+        usage?.stop()
         timer?.cancel()
         timer = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -97,7 +106,29 @@ final class ModelCoordinator {
 
     // MARK: Attachments
 
-    func register(_ a: ModelAttachment) { attachments[a.paneID] = Weak(value: a) }
+    func register(_ a: ModelAttachment) {
+        attachments[a.paneID] = Weak(value: a)
+        writeStatus(for: a)
+    }
+
+    // MARK: Usage
+
+    private func usageDidChange() {
+        onUsageChange?()
+        for a in liveAttachments { writeStatus(for: a) }
+    }
+
+    /// The text a terminal's Claude status line shows: "<profile> · 5h 54% · 7d 28%".
+    func statusText(for a: ModelAttachment) -> String {
+        let name = profiles.displayName(a.selection)
+        guard let limits = usage?.ledger.limitsText(now: Date()) else { return name }
+        return name + " · " + limits
+    }
+
+    func writeStatus(for a: ModelAttachment) {
+        guard integrationReady else { return }
+        try? runtime.writeStatus(statusText(for: a), for: a.paneID)
+    }
 
     func unregister(_ pane: PaneID) {
         attachments[pane] = nil

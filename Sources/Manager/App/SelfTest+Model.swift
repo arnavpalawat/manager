@@ -77,7 +77,60 @@ extension SelfTest {
         tiles.focus(term.paneID)
 
         editorChecks()
+        await usageChecks(tiles, term)
         await liveSwitchChecks(term, model)
+    }
+
+    /// Runs the generated status-line script exactly as Claude Code would (JSON on stdin,
+    /// the terminal's env), then checks the ledger, the toolbar label and the pane's status text.
+    private static func usageChecks(_ tiles: TilesViewController, _ term: TermPane) async {
+        let coord = ModelCoordinator.shared
+        check("toolbar has the usage label",
+              tiles.view.window?.toolbar?.items.contains { $0.itemIdentifier == MainToolbar.usageItem } == true)
+        guard let usage = coord.usage else { return check("usage monitor running", false) }
+        let saved = usage.ledger
+        defer { usage.restore(saved) }
+
+        let rt = coord.runtime
+        let future = Date().timeIntervalSince1970 + 3600
+        let session = "selftest-\(getpid())"
+        func snapshot(cost: Double, tokens: Int) -> String {
+            #"{"session_id":"\#(session)","cost":{"total_cost_usd":\#(cost)},"#
+            + #""context_window":{"total_input_tokens":\#(tokens),"total_output_tokens":0},"#
+            + #""rate_limits":{"five_hour":{"used_percentage":54,"resets_at":\#(future)},"#
+            + #""seven_day":{"used_percentage":28,"resets_at":\#(future + 86400)}}}"#
+        }
+        let env = [ShellIntegration.usageFileKey: rt.usageFile(for: term.paneID).path,
+                   ShellIntegration.statusFileKey: rt.statusFile(for: term.paneID).path, "PATH": "/usr/bin:/bin"]
+        let before = usage.ledger.costUSD
+        let printed = runStatusLine(rt.statusLineScript.path, stdin: snapshot(cost: 1.25, tokens: 1000), env: env)
+        _ = await waitUntil(2) { usage.ledger.costUSD > before }
+        check("status line prints the pane's status text", printed?.isEmpty == false)
+        check("status-line snapshot reaches the usage ledger", abs(usage.ledger.costUSD - before - 1.25) < 1e-9)
+        _ = runStatusLine(rt.statusLineScript.path, stdin: snapshot(cost: 2.0, tokens: 1500), env: env)
+        _ = await waitUntil(2) { usage.ledger.costUSD > before + 1.25 }
+        check("only the session's increase is added", abs(usage.ledger.costUSD - before - 2.0) < 1e-9)
+        let label = (tiles.view.window?.toolbar?.items.first { $0.itemIdentifier == MainToolbar.usageItem }?.view
+                     as? NSTextField)?.stringValue ?? ""
+        check("toolbar shows plan limits and today", label.hasPrefix("5h 54% · 7d 28% · today $"))
+        let status = (try? String(contentsOf: rt.statusFile(for: term.paneID), encoding: .utf8)) ?? ""
+        check("pane status line shows profile and limits", status.hasSuffix(" · 5h 54% · 7d 28%"))
+        try? FileManager.default.removeItem(at: rt.usageFile(for: term.paneID))
+    }
+
+    private static func runStatusLine(_ path: String, stdin: String, env: [String: String]) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.environment = env
+        let input = Pipe(), out = Pipe()
+        p.standardInput = input
+        p.standardOutput = out
+        guard (try? p.run()) != nil else { return nil }
+        input.fileHandleForWriting.write(Data(stdin.utf8))
+        try? input.fileHandleForWriting.close()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The editor's validation and save, without presenting it modally.

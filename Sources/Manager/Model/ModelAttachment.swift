@@ -117,6 +117,7 @@ final class ModelAttachment: NSObject {
     }
 
     private func refreshUI() {
+        coordinator.writeStatus(for: self)
         ModelMenu.select(override, in: popup)
         queuedLabel.isHidden = pending == nil
         let summary: String
