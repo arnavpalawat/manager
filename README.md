@@ -1,21 +1,309 @@
 # Manager
 
-A native, ultra-light macOS terminal workspace: a file explorer on the left, tiled
-terminals and a git status tile on the right, and a live summary of what each
-terminal is doing.
+A native, lightweight macOS terminal workspace. A file explorer and editor sit on the
+left, and the right side holds terminal tiles that you can split as many times as you
+like, each with a live summary of what it's doing, plus a git status tile and a
+dashboard. It is built for running several coding agents side by side: it shows each
+Claude Code session's subagents, and gives agents working in the same repo a shared
+channel so they don't edit the same files.
 
-Built with Swift + AppKit (no WebView) to keep CPU, GPU and memory use minimal.
+It is built with Swift and AppKit, with no WebView and no Electron, so it uses
+very little CPU, GPU and memory.
 
-## Build & run
-
-```sh
-make test     # unit tests (ManagerKit)
-make run      # release build, bundle build/Manager.app, open it
+```
+┌──────────────────┬──────────────────────────┬──────────────┐
+│ ▸ Sources        │ ~/project $ claude       │ ⎇ main ↑1    │
+│ ▸ Tests          │                ⑂ 3 running│ M README.md  │
+│   Makefile       │ ~/project       ⎇ main   │ ?? notes.txt │
+│   Package.swift  ├──────────────────────────┤              │
+│──────────────────│ ~/project $ swift test   │ e04479e Merge│
+│ ● .env.local     │                          │ be6f442 Merge│
+│ API_URL=…        │ ~/project       ⎇ main   │ …            │
+└──────────────────┴──────────────────────────┴──────────────┘
+ explorer + editor        terminal tiles          git tile (⌘G)
 ```
 
-Requires macOS 14+ and Xcode (Swift 6 toolchain).
+---
 
-## Layout
+## Features
 
-- `Sources/ManagerKit` — pure logic (layout tree, parsers, summary rules, stores); unit-tested.
-- `Sources/Manager` — AppKit app shell.
+### Tiled terminals
+- Each tile is a full terminal emulator ([SwiftTerm](https://github.com/migueldeicaza/SwiftTerm))
+  running **your login shell** (`$SHELL`, falling back to `/bin/zsh`), so your `PATH`, aliases
+  and prompt load the same way they do in Terminal.app.
+- Split any tile right or down as many times as you like, and drag the dividers to resize.
+- Move focus between tiles with the keyboard, swap tiles, or jump straight to tile 1 to 9.
+- A status line under each tile shows its current directory and git branch. It follows
+  `cd` within about a second, read straight from the kernel, with no shell integration needed.
+- The status line also shows a **live summary** of what the terminal is doing, such as
+  `npm run dev · serving :3000`, `swift test · 151 passed`, `pytest failed in 12s` with the
+  first error, or `needs input`. It comes from local, table-driven rules over the foreground
+  command and the last few dozen lines of output, re-evaluated only when output settles. No
+  network and no model are involved.
+- **Dashboard (⇧⌘O)**: a tile with one card per terminal (summary, folder, branch). Click a
+  card to focus that terminal.
+- Supports 256 colours and truecolor (`TERM=xterm-256color`, `COLORTERM=truecolor`,
+  `TERM_PROGRAM=Manager`).
+- Scrollback is capped at 5,000 lines per tile to keep memory use bounded.
+- When a tile closes or the app quits, its shell is terminated, so no shells are left running.
+- An idle app does no polling at all: the activity timer only runs while a terminal is
+  producing output.
+
+### File explorer
+- A file tree in the style of VS Code that loads lazily: it only reads a folder when you
+  expand it, and does so off the main thread.
+- Folders come first, then files, sorted naturally (`file2` comes before `file10`).
+- Files matched by `.gitignore` are shown **dimmed**. Matching uses `git check-ignore`, so
+  nested ignore files and global excludes behave exactly as they do in git.
+- `.git` and `.DS_Store` are hidden. Symlinked folders can be browsed.
+- **Go to File (⌘P)**: fuzzy-find any file in the folder. In a repo it searches tracked and
+  untracked files and skips ignored ones.
+- **Open Folder (⌘O)** chooses the workspace root: the explorer re-roots there and new
+  terminals start there.
+- The explorer panel can be collapsed (⌘B).
+
+### Editor
+- Click a file in the tree (or pick it with ⌘P) to open it below the explorer, and edit it
+  in place. **⌘S saves.** A `●` before the file name means there are unsaved changes.
+- If you open another file, close the window or quit with unsaved changes, Manager asks
+  whether to Save, Don't Save or Cancel.
+- Saving writes into the existing file, so its permissions (a `.env` at `0600` stays `0600`),
+  owner and symlinks are kept, and so is its text encoding. If another program changed the
+  file since you opened it, you're asked before it is overwritten.
+- Smart quotes, dash substitution and autocorrect are off, so values like `KEY="x"` are
+  never rewritten. Each file has its own undo history (⌘Z / ⇧⌘Z).
+- Syntax highlighting is done with a fast single-pass scanner that recognises comments,
+  strings, numbers, keywords and types. Supported languages include Swift, JS/TS (plus JSX,
+  TSX, Vue and Svelte), Rust, Go, the C family (C, C++, Objective-C, Java, Kotlin, C#, Scala,
+  Dart, Zig, GLSL, Metal), Python, Ruby, shell, YAML/TOML/INI, `.env` and `.env.*`, JSON,
+  CSS/SCSS/Less, HTML/XML/plist and SQL.
+- **Open in VS Code** opens the current file (or the folder) in VS Code, VS Code Insiders
+  or VSCodium, if one is installed.
+- Safety limits:
+  - Binary files are detected (a NUL byte in the first 8 KB) and not displayed.
+  - Files larger than 2 MB are not opened.
+
+### Git tile
+- **⌘G** adds a tile showing the branch, ahead/behind counts, changed files and recent commits.
+- It follows the repo of whichever terminal has focus. **⌥⌘G** pins it to the current repo instead.
+- It updates live from file-system events. Each repo has one watcher and one `git status`
+  run, however many tiles and status lines show it, and writes inside build folders don't
+  trigger a refresh.
+
+### Claude Code agent tree
+- When a tile runs a [Claude Code](https://claude.com/claude-code) session that has started
+  subagents, a small pill appears in the tile's corner (`⑂ 3 running`).
+- Click it for the session's agent tree: who spawned whom, which agents are still running,
+  and, with **Show closed**, the ones that have finished. Selecting an agent shows its
+  lineage, how it ended, its timing and its report.
+- From the panel you can interrupt the session (Esc), or ask it to stop or message a
+  subagent. Every control is shown to you first and only sent once you confirm, and it is
+  never typed into a terminal whose `claude` has already exited.
+- Clicking the orchestrator focuses the terminal it runs in.
+
+### Agent channel (`mgr`)
+A shared channel for everyone (agents and people) working in the same git repo, so that
+several agents can work on one project without overwriting each other.
+
+```sh
+mgr post "taking the parser; will touch Sources/Parser"
+mgr claim Sources/Parser -m "parser rewrite"   # reserve files or folders
+mgr who                                        # current claims
+mgr read                                       # recent messages and claims
+mgr release                                    # give back all your claims
+```
+
+- One channel per repo, shared by all of its worktrees. It lives in the repo's `.git`
+  folder (`manager/channel.jsonl`), so it is never committed and never shows in the explorer.
+- Run **`mgr install`** in a repo (once per worktree) to turn on two Claude Code hooks in its
+  `.claude/settings.local.json`:
+  - **No overlap:** an agent's Edit/Write on a file or folder that another agent has claimed
+    is blocked, and the agent is told who holds it.
+  - **Running line:** after each tool call, an agent is shown channel messages it hasn't seen
+    yet, once each, marked as coming from other agents rather than from you.
+- Claims end automatically when the agent that made them exits, so a crashed agent can't
+  lock files.
+- `mgr uninstall` removes the hooks again. Nothing is installed until you run `mgr install`.
+- Limits: the hooks see the edit tools, not shell commands. An agent running `git checkout`
+  or `sed -i` is not blocked, so agents should post before switching branches.
+- `mgr` is on `PATH` in Manager's terminals (added at the end, so it never shadows your own
+  commands). Elsewhere, use `Manager.app/Contents/MacOS/mgr`.
+
+---
+
+## Requirements
+
+| | |
+|---|---|
+| OS | macOS 14 (Sonoma) or newer |
+| Toolchain | Xcode 16+ or the Xcode Command Line Tools with **Swift 6** |
+| Optional | `git`, for gitignore dimming, ⌘P in repos, the git tile and the agent channel |
+| Optional | [Claude Code](https://claude.com/claude-code), for the agent tree and `mgr`'s hooks |
+
+Check your Swift version:
+
+```sh
+swift --version   # should report Swift 6.x
+```
+
+If Swift isn't installed, install the Command Line Tools:
+
+```sh
+xcode-select --install
+```
+
+---
+
+## Download & install
+
+There are no prebuilt releases yet, so you build Manager from source. The build takes
+about a minute.
+
+### 1. Get the code
+
+```sh
+git clone https://github.com/arnavpalawat/manager.git
+cd manager
+```
+
+Or download the ZIP from the GitHub page (**Code → Download ZIP**), unzip it, and
+`cd` into the folder.
+
+### 2. Build and launch
+
+```sh
+make run
+```
+
+This runs a release build, puts the app bundle together at `build/Manager.app` (with
+`mgr` inside it), ad-hoc signs it, and opens it. Swift Package Manager downloads
+SwiftTerm automatically the first time you build.
+
+### 3. (Optional) Install to Applications
+
+```sh
+cp -R build/Manager.app /Applications/
+```
+
+After that you can start Manager from Spotlight or Launchpad like any other app.
+
+> **Note:** The app is ad-hoc signed, not signed with a Developer ID. A copy you built
+> yourself opens without any prompt. If you copy the `.app` to another Mac, Gatekeeper
+> may block it. If that happens, right-click the app → **Open**, or run
+> `xattr -dr com.apple.quarantine /Applications/Manager.app`.
+
+### Updating
+
+```sh
+git pull
+make run
+```
+
+If you moved the app after running `mgr install` somewhere, run `mgr install` there
+again so the hooks point at the new location.
+
+### Uninstalling
+
+```sh
+mgr uninstall                       # in each repo where you ran `mgr install`
+rm -rf /Applications/Manager.app
+```
+
+The only other things Manager stores are the saved window position
+(`ManagerMainWindow`) in its user defaults domain, `dev.local.manager`, and, in repos
+where the channel was used, the `manager/` folder inside the repo's `.git` folder.
+
+---
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Open folder | ⌘O |
+| Save file | ⌘S |
+| Go to file | ⌘P |
+| Toggle explorer | ⌘B |
+| Toggle git tile | ⌘G |
+| Toggle dashboard | ⇧⌘O |
+| Pin git tile to the current repo | ⌥⌘G |
+| Split right | ⌘D |
+| Split down | ⇧⌘D |
+| Close pane | ⌘W |
+| Focus pane left / right / up / down | ⌥⌘ ← → ↑ ↓ |
+| Move (swap) pane left / right / up / down | ⇧⌘ ← → ↑ ↓ |
+| Focus pane 1–9 | ⌘1 … ⌘9 |
+| Undo / Redo | ⌘Z / ⇧⌘Z |
+| Cut / Copy / Paste / Select all | ⌘X / ⌘C / ⌘V / ⌘A |
+| Minimize / Hide / Quit | ⌘M / ⌘H / ⌘Q |
+
+New terminals and the explorer start in your home directory until you choose a folder
+with ⌘O.
+
+---
+
+## Development
+
+```sh
+make test       # unit tests for ManagerKit (swift test)
+make debug      # debug build → .build/debug/Manager and .build/debug/mgr
+make build      # release build → .build/release/
+make bundle     # release build + assemble build/Manager.app
+make run        # bundle + open
+make selftest   # in-process UI smoke test against a live window
+make bench      # resource benchmark against the release bundle
+make clean      # remove .build/ and build/
+```
+
+`make selftest` starts the app with `--selftest`. The app then drives its own window:
+it splits, closes, focuses and swaps panes, checks the explorer, ⌘P, the editor (edit,
+undo, save), the git tile and terminal summaries, follows a terminal through `cd`, and exercises the agent
+tree against a fake Claude session. It prints `PASS`/`FAIL` lines and exits with a
+non-zero status if anything fails. It runs inside the app, so it doesn't need
+Accessibility permissions. Run it from the repo root, because it opens files from this
+repo, including this README. A few checks are timing-based and can fail on a heavily
+loaded machine; rerun before treating one as a real failure.
+
+`make bench` launches the release app with `--bench` and prints `BENCH <metric> <value>`
+lines (memory footprint, idle CPU and wakeups, terminal flood throughput, explorer and
+viewer timings). Compare them with [`bench/BASELINE.md`](bench/BASELINE.md).
+
+### Project layout
+
+```
+Sources/
+  ManagerKit/          Pure logic, no AppKit. Unit-tested.
+    Layout/            LayoutTree: split tree with neighbour lookup
+    Env/               EnvBuilder: environment passed to each terminal
+    Files/             DirectoryLister, FileLoader, FileSaver, FuzzyMatcher (⌘P)
+    Syntax/            SyntaxHighlighter: single-pass lexical scanner
+    Git/               git status / log parsing, repo event filtering
+    Agents/            Claude session files, transcripts, agent graph, agent controls
+    Summary/           Terminal summary rules, process command-line parsing
+    Channel/           Agent channel: log, claims, identity, hooks, installer
+    Process/           ProcessRunner: small subprocess helper (used for git)
+  Manager/             AppKit application shell
+    App/               AppDelegate, MainMenu, MainSplitViewController, Theme, SelfTest, Bench
+    Layout/            TilesViewController, TileContainerView, TilePane
+    Terminal/          TermPane (SwiftTerm view + PTY lifecycle), status bar, activity poller
+    Explorer/          File tree, editor, quick open, Open in VS Code
+    Git/               Git tile, shared repo monitor, repo resolver
+    Agents/            Agent tree monitor, pill and panel
+    Dashboard/         Dashboard tile: one card per terminal
+  mgr/                 The agent channel CLI
+Tests/ManagerKitTests/ Unit tests for ManagerKit
+Resources/Info.plist   App bundle metadata
+bench/BASELINE.md      Benchmark baseline
+```
+
+The main design rule is that anything you can test without a window goes in
+`ManagerKit`. The `Manager` target only connects that logic to AppKit views.
+
+---
+
+## Roadmap
+
+These are planned and **not implemented yet**:
+
+- A channel tile in the app, to read and post to a repo's agent channel without a terminal
+- Per-user global environment variables loaded from a config file. The plumbing exists
+  (`EnvBuilder`, `TilesViewController.globalEnv`), but nothing reads a config file yet.
