@@ -277,9 +277,12 @@ enum SelfTest {
     }
 
     /// Number of live direct children of this process (the shells).
+    /// Live shell children of this process. Only shells are counted: short-lived helpers
+    /// (git check-ignore from off-main explorer listing, git status…) may be alive at any moment.
     static func childCount() -> Int {
         var pids = [pid_t](repeating: 0, count: 256)
-        let n = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        return Int(max(0, n))
+        let n = Int(max(0, proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))))
+        let shell = ((ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") as NSString).lastPathComponent
+        return pids.prefix(n).filter { Introspect.name(of: $0) == shell }.count
     }
 }
