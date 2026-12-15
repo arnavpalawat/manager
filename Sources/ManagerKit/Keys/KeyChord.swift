@@ -121,3 +121,31 @@ public struct KeyChord: Hashable, Sendable, CustomStringConvertible {
         return false
     }
 }
+
+public extension Key {
+    /// Non-character keys by macOS virtual key code (Carbon `kVK_*`). Character keys
+    /// return nil: they are read from the event's characters so keyboard layouts work.
+    init?(macKeyCode code: UInt16) {
+        switch code {
+        case 123: self = .left
+        case 124: self = .right
+        case 125: self = .down
+        case 126: self = .up
+        case 51: self = .delete
+        case 117: self = .forwardDelete
+        case 36, 76: self = .returnKey
+        case 48: self = .tab
+        case 53: self = .escape
+        case 49: self = .space
+        case 115: self = .home
+        case 119: self = .end
+        case 116: self = .pageUp
+        case 121: self = .pageDown
+        default:
+            let fkeys: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109,
+                                   103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+            guard let i = fkeys.firstIndex(of: code) else { return nil }
+            self = .function(i + 1)
+        }
+    }
+}

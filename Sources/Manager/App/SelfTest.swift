@@ -11,7 +11,7 @@ enum SelfTest {
 
     private static var failures = 0
 
-    static func run(main: MainSplitViewController) {
+    static func run(main: MainSplitViewController, keys: KeyDispatcher) {
         let tiles = main.tiles
         Task { @MainActor in
             await step(0.8) // let the first shell spawn
@@ -68,9 +68,11 @@ enum SelfTest {
                 check("expected two panes before navigation checks", false)
             }
 
+            await keyChecks(tiles, keys)
             await agentTreeChecks(tiles)
             await modelChecks(tiles)
             await explorerChecks(main.explorer)
+            await editorKeyChecks(main.explorer.viewer, tiles, keys)
 
             let repo = FileManager.default.currentDirectoryPath
             main.setSessionRoot(repo)

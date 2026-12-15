@@ -11,16 +11,18 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     case focusPane1, focusPane2, focusPane3, focusPane4, focusPane5
     case focusPane6, focusPane7, focusPane8, focusPane9
     // Editing (terminal when focused, otherwise the standard responder chain)
-    case copy, cut, paste, selectAll
+    case undo, redo, copy, cut, paste, selectAll
     // Terminal line editing
     case lineStart, lineEnd, deleteToLineStart
     // View / app
-    case toggleExplorer, goToFile, toggleGitTile, pinGitTile
-    case openFolder, openShortcuts, hide, quit, minimize
+    case toggleExplorer, goToFile, toggleGitTile, pinGitTile, toggleDashboard
+    // File
+    case openFolder, save
+    case openShortcuts, hide, quit, minimize
 
     public enum Category: String, CaseIterable, Sendable {
         case tabs = "Tabs", panes = "Panes", editing = "Editing"
-        case terminal = "Terminal", view = "View", app = "App"
+        case terminal = "Terminal", view = "View", file = "File", app = "App"
     }
 
     /// Where an action may fire.
@@ -36,10 +38,11 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     public var category: Category {
         switch self {
         case .newTab, .closeTab, .nextTab, .previousTab: return .tabs
-        case .copy, .cut, .paste, .selectAll: return .editing
+        case .undo, .redo, .copy, .cut, .paste, .selectAll: return .editing
         case .lineStart, .lineEnd, .deleteToLineStart: return .terminal
-        case .toggleExplorer, .goToFile, .toggleGitTile, .pinGitTile: return .view
-        case .openFolder, .openShortcuts, .hide, .quit, .minimize: return .app
+        case .toggleExplorer, .goToFile, .toggleGitTile, .pinGitTile, .toggleDashboard: return .view
+        case .openFolder, .save: return .file
+        case .openShortcuts, .hide, .quit, .minimize: return .app
         default: return .panes
         }
     }
@@ -78,6 +81,8 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .moveRight: return "Move Right"
         case .moveUp: return "Move Up"
         case .moveDown: return "Move Down"
+        case .undo: return "Undo"
+        case .redo: return "Redo"
         case .copy: return "Copy"
         case .cut: return "Cut"
         case .paste: return "Paste"
@@ -89,6 +94,8 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .goToFile: return "Go to File…"
         case .toggleGitTile: return "Toggle Git Tile"
         case .pinGitTile: return "Pin Git Tile to Current Repo"
+        case .toggleDashboard: return "Toggle Dashboard"
+        case .save: return "Save"
         case .openFolder: return "Open Folder…"
         case .openShortcuts: return "Keyboard Shortcuts…"
         case .hide: return "Hide Manager"
@@ -117,6 +124,8 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .moveRight: return c(.right, [.cmd, .shift])
         case .moveUp: return c(.up, [.cmd, .shift])
         case .moveDown: return c(.down, [.cmd, .shift])
+        case .undo: return c(.char("z"), [.cmd])
+        case .redo: return c(.char("z"), [.cmd, .shift])
         case .copy: return c(.char("c"), [.cmd])
         case .cut: return c(.char("x"), [.cmd])
         case .paste: return c(.char("v"), [.cmd])
@@ -128,6 +137,8 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .goToFile: return c(.char("p"), [.cmd])
         case .toggleGitTile: return c(.char("g"), [.cmd])
         case .pinGitTile: return c(.char("g"), [.cmd, .opt])
+        case .toggleDashboard: return c(.char("o"), [.cmd, .shift])
+        case .save: return c(.char("s"), [.cmd])
         case .openFolder: return c(.char("o"), [.cmd])
         case .openShortcuts: return c(.char(","), [.cmd])
         case .hide: return c(.char("h"), [.cmd])

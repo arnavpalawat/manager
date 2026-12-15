@@ -4,12 +4,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var mainSplit: MainSplitViewController!
     private var toolbar: MainToolbar!
+    private var editRouter: EditRouter!
+    private(set) var keys: KeyDispatcher!
+    private(set) var mainMenu: MainMenu!
+    private var keymapObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Before any terminal spawns: they need the shell integration it writes.
         ModelCoordinator.shared.prepare()
         mainSplit = MainSplitViewController()
-        NSApp.mainMenu = MainMenu.build(main: mainSplit)
+        editRouter = EditRouter()
+        EditRouter.mainWindow = { [weak self] in self?.window }
+        keys = KeyDispatcher(keymap: KeymapStore.shared.keymap) { [weak self] in self?.window }
+        mainMenu = MainMenu(main: mainSplit, router: editRouter, delegate: keys)
+        keys.menu = mainMenu
+        mainMenu.apply(KeymapStore.shared.keymap)
+        NSApp.mainMenu = mainMenu.menu
+        keys.install()
+        keymapObserver = NotificationCenter.default.addObserver(
+            forName: KeymapStore.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let map = KeymapStore.shared.keymap
+                self.keys.keymap = map
+                self.mainMenu.apply(map)
+            }
+        }
+
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -29,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        if SelfTest.isRequested { SelfTest.run(main: mainSplit) } else if Bench.isRequested { Bench.run(main: mainSplit) }
+        if SelfTest.isRequested { SelfTest.run(main: mainSplit, keys: keys) } else if Bench.isRequested { Bench.run(main: mainSplit) }
     }
 
     /// "Edit Profiles…" from any model dropdown: one sheet on the main window.
