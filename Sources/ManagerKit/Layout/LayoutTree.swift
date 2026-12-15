@@ -113,17 +113,20 @@ public indirect enum LayoutNode: Equatable, Codable, Sendable {
 
     // MARK: Transformations (return new trees)
 
-    /// Split `target` along `axis`, placing `newPane` after it (right / below).
-    public func splitting(_ target: PaneID, axis: SplitAxis, newPane: PaneID) -> LayoutNode {
+    /// Split `target` along `axis`, placing `newPane` after it (right / below), or before it
+    /// (left / above) when `before` is true. The two halves share the space equally.
+    public func splitting(_ target: PaneID, axis: SplitAxis, newPane: PaneID, before: Bool = false) -> LayoutNode {
         switch self {
         case .leaf(let id) where id == target:
-            return .split(axis: axis, ratio: 0.5, first: self, second: .leaf(newPane))
+            return before
+                ? .split(axis: axis, ratio: 0.5, first: .leaf(newPane), second: self)
+                : .split(axis: axis, ratio: 0.5, first: self, second: .leaf(newPane))
         case .leaf:
             return self
         case .split(let ax, let r, let a, let b):
             return .split(axis: ax, ratio: r,
-                          first: a.splitting(target, axis: axis, newPane: newPane),
-                          second: b.splitting(target, axis: axis, newPane: newPane))
+                          first: a.splitting(target, axis: axis, newPane: newPane, before: before),
+                          second: b.splitting(target, axis: axis, newPane: newPane, before: before))
         }
     }
 
