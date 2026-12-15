@@ -9,10 +9,16 @@ public enum EnvBuilder {
         "TERM_PROGRAM": "Manager",
     ]
 
-    public static func build(base: [String: String], global: [String: String]) -> [String] {
+    /// `appendPath` goes at the *end* of PATH, so the app's own tools (e.g. `mgr`) are found
+    /// but can never shadow anything the user already has.
+    public static func build(base: [String: String], global: [String: String], appendPath: String? = nil) -> [String] {
         var env = base
         for (key, value) in global where isValidKey(key) {
             env[key] = value
+        }
+        if let dir = appendPath, !dir.isEmpty, !dir.contains(":") {
+            let parts = (env["PATH"] ?? "").split(separator: ":").map(String.init)
+            if !parts.contains(dir) { env["PATH"] = (parts + [dir]).joined(separator: ":") }
         }
         for (key, value) in invariants {
             env[key] = value
