@@ -31,6 +31,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     var onExit: ((TermPane, Int32?) -> Void)?
     /// Called on main when this terminal moves into a different repo (or out of one).
     var onRepoChange: ((TermPane) -> Void)?
+    /// Called on main when the shell's working directory changes.
+    var onCwdChange: ((TermPane) -> Void)?
 
     /// Agent tree for a Claude session running in this terminal (created once the shell starts).
     private(set) var agents: AgentTreeAttachment?
@@ -51,6 +53,18 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i + 1)) { send(chunk) }
         }
     }
+
+    /// Latest line-editor state from the zsh integration (nil: no integration, or a command is running).
+    /// Never trusted on its own: editing re-checks it against the screen before acting.
+    private(set) var promptReport: PromptReport?
+    private var promptObservation: TerminalOscObservation?
+    /// The input text and selection text ⌘A produced, so a following Delete/⌘X knows its exact extent.
+    var inputSelectAll: (text: String, selectionText: String)?
+
+    /// Where the mouse was last released (window coordinates), shared by all panes:
+    /// it anchors a mouse selection to a place on screen. Set by the tiles' mouse monitor.
+    static var lastMouseUp: (window: NSWindow?, point: NSPoint)?
+
 
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
@@ -95,6 +109,11 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
             stamp.touch()
             ActivityPoller.shared.noteActivity()
             tracker.noteOutput()
+        }
+        // Delivered on SwiftTerm's private queue; state is only touched on main.
+        promptObservation = terminalView.observeOscEvents(codes: [PromptReport.oscCode]) { [weak self] event in
+            guard let report = PromptReport.parse(event.payload) else { return }
+            DispatchQueue.main.async { self?.promptReport = report == .ended ? nil : report }
         }
     }
 
@@ -295,6 +314,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         guard dir != cwd else { return }
         cwd = dir
         statusBar.cwdText = (dir as NSString).abbreviatingWithTildeInPath
+        onCwdChange?(self)
         RepoResolver.shared.root(for: dir) { [weak self] root in
             guard let self, self.cwd == dir else { return } // a newer cd won
             self.setRepo(root)
@@ -335,6 +355,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         isRunning = false
         busy.detach()
+        promptReport = nil
         self.exitCode = exitCode
         ActivityPoller.shared.unregister(self)
         model?.stop()

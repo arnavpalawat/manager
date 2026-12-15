@@ -1,16 +1,28 @@
 import AppKit
 import ManagerKit
 
-/// Right-hand tiling area: owns the layout tree, the pane objects and focus.
+/// Right-hand tiling area: owns the tabs, each tab's layout tree, the pane objects and focus.
+/// `tree` and `focused` always refer to the active tab; `panes` spans every tab, so
+/// background tabs keep their shells running while detached from the view hierarchy.
 final class TilesViewController: NSViewController {
     private let container = TileContainerView()
-    private(set) var tree: LayoutNode?
+    let tabBar = TabBarView()
+    private var tabBarHeight: NSLayoutConstraint!
+    private(set) var tabs = TabSet()
     private(set) var panes: [PaneID: TilePane] = [:]
-    private(set) var focused: PaneID?
     private var clickMonitor: Any?
     private var keyMonitor: Any?
     /// Attributes session-repo changes to terminals; shared by every Changes tile.
     let vcs = VCSTracker()
+
+    private(set) var tree: LayoutNode? {
+        get { tabs.active.tree }
+        set { tabs.active.tree = newValue }
+    }
+    private(set) var focused: PaneID? {
+        get { tabs.active.focused }
+        set { tabs.active.focused = newValue }
+    }
 
     /// User-defined env applied to every terminal (wired to the config store later).
     var globalEnv: [String: String] = [:]
@@ -34,7 +46,28 @@ final class TilesViewController: NSViewController {
             self.tree = tree.settingRatio(ratio, at: path)
             self.container.tree = self.tree
         }
-        view = container
+        tabBar.onSelect = { [weak self] i in self?.selectTab(i) }
+        tabBar.onClose = { [weak self] i in self?.closeTab(at: i) }
+        tabBar.onNew = { [weak self] in self?.newTab(nil) }
+
+        let root = NSView()
+        for v in [tabBar, container] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+        tabBarHeight = tabBar.heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: root.topAnchor),
+            tabBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            tabBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            tabBarHeight,
+            container.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            container.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        tabBar.isHidden = true
+        view = root
     }
 
     /// Sends notifications about terminals the user isn't looking at (set by the app).
@@ -76,15 +109,21 @@ final class TilesViewController: NSViewController {
         pane.onSummaryChange = { [weak self] pane, old, finished in
             self?.notifier?.summaryChanged(pane, from: old, finishedDuration: finished)
         }
+        pane.onCwdChange = { [weak self] _ in self?.updateTabBar() }
         return pane
     }
 
     private func start(_ pane: TilePane) {
         guard let term = pane as? TermPane else { return }
         let base = ProcessInfo.processInfo.environment
+        let shell = TermPane.loginShell
         // Shell integration so `claude` launched here uses this terminal's model.
-        let session = ModelCoordinator.shared.sessionEnvironment(
-            for: term.paneID, shell: TermPane.loginShell, base: base, globalEnv: globalEnv)
+        let model = ModelCoordinator.shared.sessionEnvironment(
+            for: term.paneID, shell: shell, base: base, globalEnv: globalEnv)
+        // Prompt editing chains behind it: zsh honours one ZDOTDIR (see ZshShimChain).
+        let session = ZshShimChain.compose(session: model,
+                                           promptShim: PromptIntegration.directory(shell: shell, base: base),
+                                           userZDOTDIR: globalEnv["ZDOTDIR"] ?? base["ZDOTDIR"])
         term.start(environment: EnvBuilder.build(
             base: base, global: globalEnv, session: session,
             appendPath: Bundle.main.executableURL?.deletingLastPathComponent().path))
@@ -165,9 +204,72 @@ final class TilesViewController: NSViewController {
         if takeFocus { focus(pane.paneID) } else { apply() }
     }
 
+    // MARK: Tabs
+
+    /// ⌘T: a new tab with one terminal in the session folder.
+    @objc func newTab(_ sender: Any?) {
+        tabs.add()
+        openFirstTerminal()
+    }
+
+    /// ⇧⌘W: close the active tab and every pane in it.
+    @objc func closeTab(_ sender: Any?) { closeTab(at: tabs.activeIndex) }
+
+    @objc func selectNextTab(_ sender: Any?) {
+        guard tabs.count > 1 else { return }
+        tabs.selectNext()
+        activateTab()
+    }
+
+    @objc func selectPreviousTab(_ sender: Any?) {
+        guard tabs.count > 1 else { return }
+        tabs.selectPrevious()
+        activateTab()
+    }
+
+    func selectTab(_ index: Int) {
+        guard index != tabs.activeIndex, tabs.tabs.indices.contains(index) else { return }
+        tabs.select(index)
+        activateTab()
+    }
+
+    func closeTab(at index: Int) {
+        guard tabs.tabs.indices.contains(index) else { return }
+        let tab = tabs.tabs[index]
+        for id in tab.tree?.leaves ?? [] { panes.removeValue(forKey: id)?.shutdown() }
+        let wasActive = index == tabs.activeIndex
+        tabs.remove(tab.id)
+        if wasActive { activateTab() } else { apply() }
+    }
+
+    /// Show the (newly) active tab and give its focused pane the keyboard.
+    private func activateTab() {
+        apply()
+        if let id = focused, let pane = panes[id] { pane.focusContent() }
+        focusedDidChange()
+    }
+
+    private func tabTitle(_ tab: TabState) -> String {
+        let pane = tab.focused.flatMap { panes[$0] } ?? tab.tree?.leaves.first.flatMap { panes[$0] }
+        if let term = pane as? TermPane, let cwd = term.cwd {
+            return cwd == NSHomeDirectory() ? "~" : (cwd as NSString).lastPathComponent
+        }
+        return pane is GitPane ? "Git" : "Terminal"
+    }
+
+    private func updateTabBar() {
+        tabBar.show(titles: tabs.tabs.map(tabTitle), active: tabs.activeIndex)
+        let visible = tabs.count > 1
+        if tabBar.isHidden == visible {
+            tabBar.isHidden = !visible
+            tabBarHeight.constant = visible ? TabBarView.height : 0
+        }
+    }
+
     // MARK: Git tile
 
-    var gitPane: GitPane? { panes.values.lazy.compactMap { $0 as? GitPane }.first }
+    /// The git tile of the active tab (each tab can have its own).
+    var gitPane: GitPane? { tree?.leaves.lazy.compactMap { self.panes[$0] as? GitPane }.first }
 
     /// Repo of the session folder: the git tile's fallback when the focused terminal isn't in a repo.
     private(set) var sessionRepoRoot: String?
@@ -224,19 +326,35 @@ final class TilesViewController: NSViewController {
         }
     }
 
-    private func focusedDidChange() { updateGitFollow() }
+    private func focusedDidChange() {
+        updateGitFollow()
+        updateTabBar()
+    }
 
     func close(_ id: PaneID) {
         guard let pane = panes.removeValue(forKey: id) else { return }
         notifier?.forget(id)
-        // Pick the spatial neighbour before the tree changes, so focus stays local.
-        let next = tree.flatMap { t in
-            [.left, .up, .right, .down].lazy.compactMap { t.neighbor(of: id, $0) }.first
-        }
         pane.shutdown()
-        tree = tree?.removing(id)
-        focused = nil
-        if let next { focus(next) } else { apply() }
+        guard let index = tabs.index(containing: id) else { return apply() }
+        let hadFocus = tabs.tabs[index].focused == id
+        tabs.update(index) { tab in
+            // Pick the spatial neighbour before the tree changes, so focus stays local.
+            let next = tab.tree.flatMap { t in
+                [.left, .up, .right, .down].lazy.compactMap { t.neighbor(of: id, $0) }.first
+            }
+            tab.tree = tab.tree?.removing(id)
+            if tab.focused == id { tab.focused = next ?? tab.tree?.leaves.first }
+        }
+        let isActive = index == tabs.activeIndex
+        // An emptied tab disappears, unless it is the only one (then the area just stays empty).
+        if tabs.tabs[index].tree == nil, tabs.count > 1 {
+            tabs.remove(tabs.tabs[index].id)
+            return isActive ? activateTab() : apply()
+        }
+        // Focus stays where it was unless the closed pane had it.
+        guard isActive, let f = focused else { return apply() }
+        focus(f)
+        if hadFocus { focusedDidChange() }
     }
 
     func focus(_ id: PaneID) {
@@ -266,16 +384,20 @@ final class TilesViewController: NSViewController {
     /// For tests: push the current state to the container again, as focus changes do.
     func reapplyForTesting() { apply() }
 
+    /// Attach only the active tab's panes; the rest stay alive but off-screen.
     private func apply() {
-        container.paneViews = panes.mapValues { $0 as NSView }
+        let visible = Set(tree?.leaves ?? [])
+        container.paneViews = panes.filter { visible.contains($0.key) }.mapValues { $0 as NSView }
         container.tree = tree
         container.focused = focused
         refreshDashboard() // pane numbers follow the layout
+        updateTabBar()
     }
 
     // MARK: Dashboard
 
-    var dashboardPane: DashboardPane? { panes.values.lazy.compactMap { $0 as? DashboardPane }.first }
+    /// The dashboard of the active tab (each tab can have its own; it lists that tab's terminals).
+    var dashboardPane: DashboardPane? { tree?.leaves.lazy.compactMap { self.panes[$0] as? DashboardPane }.first }
 
     /// ⇧⌘O: overview of every terminal (below the focused pane), or close it.
     @objc func toggleDashboard(_ sender: Any?) {
@@ -314,7 +436,11 @@ final class TilesViewController: NSViewController {
     /// Track focus changes made with the mouse. Runs only on clicks, so idle cost is zero.
     private func installClickMonitor() {
         guard clickMonitor == nil else { return }
-        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            if event.type == .leftMouseUp {
+                TermPane.lastMouseUp = (event.window, event.locationInWindow)
+                return event
+            }
             guard let self, event.window === self.view.window,
                   let id = self.container.paneID(at: event.locationInWindow) else { return event }
             if id != self.focused {

@@ -5,6 +5,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var mainSplit: MainSplitViewController!
     private var toolbar: MainToolbar!
+    private var editRouter: EditRouter!
+    private(set) var keys: KeyDispatcher!
+    private(set) var mainMenu: MainMenu!
+    private var keymapObserver: NSObjectProtocol?
+    /// Created on first use, kept for the app's lifetime.
+    private(set) var shortcuts: ShortcutsWindowController?
 
     /// Test/bench runs use a throwaway store so they never read or write the user's settings.
     static let isTestRun = CommandLine.arguments.contains { $0 == "--selftest" || $0.hasPrefix("--bench") }
@@ -17,7 +23,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Before any terminal spawns: they need the shell integration it writes.
         ModelCoordinator.shared.prepare()
         mainSplit = MainSplitViewController()
-        NSApp.mainMenu = MainMenu.build(main: mainSplit)
+        editRouter = EditRouter()
+        EditRouter.mainWindow = { [weak self] in self?.window }
+        keys = KeyDispatcher(keymap: KeymapStore.shared.keymap) { [weak self] in self?.window }
+        mainMenu = MainMenu(main: mainSplit, router: editRouter, delegate: keys)
+        keys.menu = mainMenu
+        mainMenu.apply(KeymapStore.shared.keymap)
+        NSApp.mainMenu = mainMenu.menu
+        // Must install after ModelCoordinator.prepare(): local monitors run in install order, and
+        // its typing tracker has to see keys this dispatcher consumes (self-test guards this).
+        keys.install()
+        keymapObserver = NotificationCenter.default.addObserver(
+            forName: KeymapStore.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let map = KeymapStore.shared.keymap
+                self.keys.keymap = map
+                self.mainMenu.apply(map)
+            }
+        }
         installConfig()
         installWorkspaces()
         installNotifications()
@@ -45,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             workspaces.showLauncher(over: window)
         }
-        if SelfTest.isRequested { SelfTest.run(main: mainSplit) } else if Bench.isRequested { Bench.run(main: mainSplit) }
+        if SelfTest.isRequested { SelfTest.run(main: mainSplit, keys: keys) } else if Bench.isRequested { Bench.run(main: mainSplit) }
     }
 
     /// "Edit Profiles…" from any model dropdown: one sheet on the main window.
@@ -57,6 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let editor = ProfileEditorController(profiles: coord.profiles, selecting: current)
         editor.onSave = { coord.setProfiles($0) }
         mainSplit.presentAsSheet(editor)
+    }
+
+    @MainActor @objc func showShortcuts(_ sender: Any?) {
+        if shortcuts == nil { shortcuts = ShortcutsWindowController(keys: keys) }
+        shortcuts?.showWindow(sender)
+        shortcuts?.window?.makeKeyAndOrderFront(sender)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -114,7 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.window?.subtitle = error ?? ""
         }
         config.load()
-        let settings = NSMenuItem(title: "Edit Config…", action: #selector(ConfigController.editConfig(_:)), keyEquivalent: ",")
+        // No shortcut: ⌘, is the (rebindable) Keyboard Shortcuts action.
+        let settings = NSMenuItem(title: "Edit Config…", action: #selector(ConfigController.editConfig(_:)), keyEquivalent: "")
         settings.target = config
         NSApp.mainMenu?.item(at: 0)?.submenu?.insertItem(settings, at: 0)
         NSApp.mainMenu?.item(at: 0)?.submenu?.insertItem(.separator(), at: 1)
