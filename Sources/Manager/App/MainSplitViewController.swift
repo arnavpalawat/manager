@@ -42,4 +42,25 @@ final class MainSplitViewController: NSSplitViewController {
     @objc func toggleExplorer(_ sender: Any?) {
         explorerItem.animator().isCollapsed.toggle()
     }
+
+    /// ⌘O: choose the session folder. The explorer re-roots there and new terminals start there;
+    /// existing terminals keep running where they are.
+    @objc func openFolder(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open"
+        guard let window = view.window else { return }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.setSessionRoot(url.path)
+        }
+    }
+
+    func setSessionRoot(_ path: String) {
+        tiles.sessionRoot = path
+        explorer.setRoot(path)
+        view.window?.title = "Manager — " + (path as NSString).abbreviatingWithTildeInPath
+    }
 }

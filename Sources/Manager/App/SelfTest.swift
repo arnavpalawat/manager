@@ -54,6 +54,14 @@ enum SelfTest {
             }
 
             explorerChecks(main.explorer)
+
+            let repo = FileManager.default.currentDirectoryPath
+            main.setSessionRoot(repo)
+            tiles.splitRight(nil)
+            await step(0.8)
+            check("new terminal starts in session root", tiles.sessionRoot == repo
+                  && (tiles.panes[tiles.focused!] as? TermPane)?.spec.cwd == repo)
+            check("explorer re-rooted to session root", main.explorer.tree.rootPath == repo)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
