@@ -32,6 +32,7 @@ public enum SyntaxHighlighter {
         let ext = (path as NSString).pathExtension.lowercased()
         if ["makefile", "dockerfile", "gemfile", "rakefile"].contains(name) { return Languages.hashComments }
         if name.hasPrefix(".") && ext.isEmpty { return Languages.hashComments } // .env, .gitignore, .zshrc
+        if name.hasPrefix(".env.") { return Languages.hashComments } // .env.local, .env.production
         return Languages.byExtension[ext]
     }
 

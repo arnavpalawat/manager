@@ -23,7 +23,7 @@ final class FileLoaderTests: XCTestCase {
 
     func testLatin1Fallback() {
         // 0xE9 alone is invalid UTF-8 but valid Latin-1 'é'.
-        XCTAssertEqual(FileLoader.load(tmp(Data([0x63, 0x61, 0x66, 0xE9]))), .text("café"))
+        XCTAssertEqual(FileLoader.load(tmp(Data([0x63, 0x61, 0x66, 0xE9]))), .text("café", encoding: .isoLatin1))
     }
 
     func testMissingFile() {

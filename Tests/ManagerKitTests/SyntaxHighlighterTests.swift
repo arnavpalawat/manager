@@ -47,6 +47,8 @@ final class SyntaxHighlighterTests: XCTestCase {
     func testLanguageDetection() {
         XCTAssertNotNil(SyntaxHighlighter.language(forPath: "/x/Makefile"))
         XCTAssertNotNil(SyntaxHighlighter.language(forPath: "/x/.env"))
+        XCTAssertNotNil(SyntaxHighlighter.language(forPath: "/x/.env.local"))
+        XCTAssertNotNil(SyntaxHighlighter.language(forPath: "/x/.env.production"))
         XCTAssertNil(SyntaxHighlighter.language(forPath: "/x/README.md"))
     }
 
