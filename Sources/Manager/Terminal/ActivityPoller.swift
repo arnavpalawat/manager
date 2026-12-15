@@ -69,9 +69,20 @@ final class ActivityPoller: @unchecked Sendable {
             }
         }
         if !anyActive {
-            timer?.cancel()
-            timer = nil
+            // Publish "suspended" first, then re-check: output that arrived while we were
+            // deciding saw suspended == false and did not post a wake, so it must be caught here.
+            // Output after this point sees suspended == true and wakes us itself.
             suspended.withLock { $0 = true }
+            let after = CFAbsoluteTimeGetCurrent()
+            let raced = targets.values.contains { w in
+                w.value.map { after - $0.activity.last < activeWindow } ?? false
+            }
+            if raced {
+                suspended.withLock { $0 = false }
+            } else {
+                timer?.cancel()
+                timer = nil
+            }
         }
     }
 }
