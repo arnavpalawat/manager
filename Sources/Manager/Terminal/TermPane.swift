@@ -224,8 +224,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     /// Returns true when the foreground job changed.
     @discardableResult
     private func updateForeground() -> Bool {
-        guard let fd = terminalView.process?.childfd,
-              let pg = Introspect.foregroundGroup(ptyFD: fd) else { return false }
+        // Shared probe: the same sample also updates the busy windows used for attribution.
+        guard let pg = busy.probe() else { return false }
         if pg == shellPID {
             guard let job = foreground else { return false }
             // The shell redraws its prompt the moment the job exits, so the last output

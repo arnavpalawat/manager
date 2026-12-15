@@ -2,11 +2,13 @@ import Darwin
 import Foundation
 import ManagerKit
 
-/// Records when a terminal is running a foreground command, for change attribution.
+/// The terminal's single foreground-process probe, and a record of when commands run
+/// (for change attribution).
 ///
-/// Event-driven, no timers: `noteOutput` runs on SwiftTerm's parse thread after every
-/// output batch (one `tcgetpgrp` syscall), `noteSubmit` on the main thread when the
-/// user presses Return. State is guarded by `lock`, since both threads touch it.
+/// Event-driven, no timers of its own: `noteOutput` runs on SwiftTerm's parse thread after
+/// every output batch (one `tcgetpgrp` syscall), `noteSubmit` on main when the user presses
+/// Return, and `probe()` serves the pane's foreground-job detector. Every sample, whoever
+/// takes it, updates the busy windows. State is guarded by `lock`, since threads differ.
 final class TerminalActivityTracker: @unchecked Sendable {
     let paneID: PaneID
     static let maxWindows = 50
@@ -35,7 +37,7 @@ final class TerminalActivityTracker: @unchecked Sendable {
 
     /// A batch of output arrived: sample the foreground group and record transitions.
     func noteOutput() {
-        lock.withLock { probe(at: Date()) }
+        lock.withLock { _ = probe(at: Date()) }
     }
 
     /// The user submitted a line. Silent fast commands (`sed -i`, `touch`) may never be seen
@@ -44,20 +46,24 @@ final class TerminalActivityTracker: @unchecked Sendable {
     func noteSubmit() {
         lock.withLock {
             let now = Date()
-            probe(at: now)
+            _ = probe(at: now)
             if openSince == nil, shellPid > 0 { append(now...now) }
         }
+    }
+
+    /// Sample the foreground process group now (recording any busy transition).
+    /// nil when it can't be read (not started, or detached).
+    func probe() -> pid_t? {
+        lock.withLock { probe(at: Date()) }
     }
 
     /// Current activity, probing now so a still-running command counts even without output.
     func snapshot() -> TerminalActivity {
         lock.withLock {
-            let now = Date()
-            probe(at: now)
+            let fg = probe(at: Date())
             var cwds: [String] = []
             if let c = Introspect.cwd(of: shellPid) { cwds.append(c) }
-            if openSince != nil, let fg = Introspect.foregroundGroup(ptyFD: ptyFD),
-               let c = Introspect.cwd(of: fg), !cwds.contains(c) {
+            if openSince != nil, let fg, let c = Introspect.cwd(of: fg), !cwds.contains(c) {
                 cwds.append(c)
             }
             return TerminalActivity(paneID: paneID, busyWindows: windows, openBusySince: openSince, cwds: cwds)
@@ -66,14 +72,15 @@ final class TerminalActivityTracker: @unchecked Sendable {
 
     // MARK: Locked helpers
 
-    private func probe(at now: Date) {
-        guard shellPid > 0, let fg = Introspect.foregroundGroup(ptyFD: ptyFD) else { return }
+    private func probe(at now: Date) -> pid_t? {
+        guard shellPid > 0, let fg = Introspect.foregroundGroup(ptyFD: ptyFD) else { return nil }
         let busy = fg != shellPid
         if busy, openSince == nil {
             openSince = now
         } else if !busy {
             closeOpenWindow(at: now)
         }
+        return fg
     }
 
     private func closeOpenWindow(at now: Date) {
