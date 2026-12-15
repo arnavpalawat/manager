@@ -184,6 +184,42 @@ enum SelfTest {
         try? FileManager.default.removeItem(atPath: bin)
         explorerVC.viewer.open(repo + "/.build/debug/Manager") // multi-MB executable
         check("viewer refuses oversized file", explorerVC.viewer.displayedText.contains("too large"))
+        check("non-text placeholder is read-only", !explorerVC.viewer.isEditableForTesting)
+
+        editorChecks(explorerVC.viewer)
+    }
+
+    /// Edit → undo/redo → ⌘S on a 0600 .env.* file, through the real text view and menu actions.
+    static func editorChecks(_ viewer: CodeViewerViewController) {
+        let fm = FileManager.default
+        let dir = NSTemporaryDirectory() + "selftest-editor-\(getpid())"
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: dir) }
+        let env = dir + "/.env.local"
+        fm.createFile(atPath: env, contents: Data("# c\nA=1\n".utf8), attributes: [.posixPermissions: 0o600])
+
+        viewer.open(env)
+        check("editor: text file is editable", viewer.isEditableForTesting)
+        check("editor: .env.* highlights comments", viewer.colorOfFirst("# c") == Theme.syntax(.comment))
+        check("editor: freshly opened file is clean", !viewer.hasUnsavedChanges && !viewer.headerText.hasPrefix("●"))
+
+        viewer.typeForTesting("B=\"x\"\n")
+        check("editor: typing marks unsaved", viewer.hasUnsavedChanges && viewer.headerText.hasPrefix("● "))
+        // The menu reaches NSWindow.undo:, which undoes the first responder's manager. Sent to the
+        // window directly because it isn't key during a self-test run (no first-responder chain).
+        let window = viewer.view.window
+        NSApp.sendAction(Selector(("undo:")), to: window, from: nil)
+        check("editor: Edit ▸ Undo reverts the edit", viewer.displayedText == "# c\nA=1\n" && !viewer.hasUnsavedChanges)
+        NSApp.sendAction(Selector(("redo:")), to: window, from: nil)
+        check("editor: Edit ▸ Redo reapplies it", viewer.displayedText == "# c\nA=1\nB=\"x\"\n")
+
+        check("editor: save succeeds", viewer.save())
+        check("editor: save writes exact bytes",
+              fm.contents(atPath: env) == Data("# c\nA=1\nB=\"x\"\n".utf8))
+        check("editor: save keeps 0600 permissions",
+              (try? fm.attributesOfItem(atPath: env))?[.posixPermissions] as? Int == 0o600)
+        check("editor: saved file is clean", !viewer.hasUnsavedChanges && !viewer.headerText.hasPrefix("●"))
+        check("editor: leaving a clean file needs no prompt", viewer.confirmLeavingUnsavedChanges())
     }
 
     static func check(_ name: String, _ ok: Bool) {

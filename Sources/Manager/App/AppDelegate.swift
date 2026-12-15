@@ -1,6 +1,6 @@
 import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var mainSplit: MainSplitViewController!
 
@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         window.title = "Manager"
+        window.delegate = self
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentViewController = mainSplit
         window.setFrameAutosaveName("ManagerMainWindow")
@@ -25,6 +26,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // Unsaved editor changes: ask on both paths. Closing the window must ask itself, because
+    // by the time the resulting terminate asks, the window is already gone.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        mainSplit.explorer.viewer.confirmLeavingUnsavedChanges()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        mainSplit.explorer.viewer.confirmLeavingUnsavedChanges() ? .terminateNow : .terminateCancel
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         mainSplit.tiles.shutdown()

@@ -17,11 +17,19 @@ enum MainMenu {
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(item("Open Folder…", #selector(MainSplitViewController.openFolder(_:)), "o", [.command], mainSplit))
+        fileMenu.addItem(.separator())
+        // Targets the editor directly, so ⌘S saves the open file even while a terminal has focus.
+        fileMenu.addItem(item("Save", #selector(CodeViewerViewController.saveDocument(_:)), "s", [.command],
+                              mainSplit.explorer.viewer))
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(item("Redo", Selector(("redo:")), "z", [.command, .shift]))
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
@@ -82,7 +90,7 @@ enum MainMenu {
     }
 
     static func item(_ title: String, _ action: Selector, _ key: String,
-                     _ mods: NSEvent.ModifierFlags, _ target: AnyObject) -> NSMenuItem {
+                     _ mods: NSEvent.ModifierFlags, _ target: AnyObject? = nil) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
         i.keyEquivalentModifierMask = mods
         i.target = target

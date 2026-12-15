@@ -1,6 +1,6 @@
 import AppKit
 
-/// Left panel: file tree on top, read-only viewer below.
+/// Left panel: file tree on top, editor below.
 final class ExplorerViewController: NSSplitViewController {
     let tree = FileTreeViewController()
     let viewer = CodeViewerViewController()
