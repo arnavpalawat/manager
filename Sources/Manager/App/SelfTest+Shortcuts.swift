@@ -6,8 +6,10 @@ import ManagerKit
 /// Must run with `MANAGER_KEYBINDINGS` pointing at a throwaway file (it writes bindings).
 extension SelfTest {
     static func shortcutsChecks(_ mainWindow: NSWindow?, _ keys: KeyDispatcher) async {
-        guard ProcessInfo.processInfo.environment["MANAGER_KEYBINDINGS"]?.isEmpty == false else {
-            return check("shortcuts: MANAGER_KEYBINDINGS must point at a temp file", false)
+        // These checks save through the store: never let them reach the user's real file.
+        let realFile = AppSupport.directory.appendingPathComponent("keybindings.json").standardizedFileURL
+        guard KeymapStore.shared.fileURL.standardizedFileURL != realFile else {
+            return check("shortcuts: keybindings store is isolated from the user's file", false)
         }
         guard let app = NSApp.delegate as? AppDelegate else {
             return check("shortcuts: app delegate available", false)
