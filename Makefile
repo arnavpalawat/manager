@@ -13,11 +13,19 @@ test:
 	swift test
 
 # Assemble a runnable, ad-hoc signed .app bundle.
+# Binaries are stripped (about half the size: debug, Swift and local symbols removed);
+# dSYMs are kept next to the bundle so crash reports can still be symbolicated.
+# Strip must precede codesign: modifying a signed binary invalidates the signature.
+# Build flags were measured in bench/BASELINE.md: -Osize, aggressive CMO and LTO are
+# deliberately not used.
 bundle: build
-	rm -rf $(APP)
+	rm -rf $(APP) build/Manager.dSYM build/mgr.dSYM
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	dsymutil $(BIN) -o build/Manager.dSYM
+	dsymutil .build/release/mgr -o build/mgr.dSYM
 	cp $(BIN) $(APP)/Contents/MacOS/Manager
 	cp .build/release/mgr $(APP)/Contents/MacOS/mgr
+	strip -rSTx $(APP)/Contents/MacOS/Manager $(APP)/Contents/MacOS/mgr
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
 	codesign --force --sign - $(APP) >/dev/null
 

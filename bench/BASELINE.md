@@ -42,3 +42,30 @@ Findings:
 Metal costs ~66 MB more up front (device, pipelines, glyph atlas) for ~10% faster
 floods; idle is a tie. Default stays CoreGraphics pending a decision.
 Footprint at 4/9 panes swings ±60 MB run to run under memory pressure; not comparable.
+
+## Release build settings (Phase 7, on ecb6374)
+
+Binary sizes (`swift build -c release`, arm64):
+
+| variant | Manager | stripped | mgr | stripped |
+|---|---|---|---|---|
+| default `-O` | 8,204,456 | **4,253,896** | 1,269,664 | **625,240** |
+| `-Osize` | 8,122,984 | 3,570,712 | 1,245,120 | 543,296 |
+| `-cross-module-optimization` | 8,517,608 | 4,444,440 | 1,281,056 | 633,008 |
+| `-lto=llvm-full` | build fails | — | — | — |
+
+Runtime (stripped binaries, interleaved runs): flood CPU and viewer time overlap
+across default / -Osize / CMO within noise. Tokenizer hot loop, best-of-5 CPU for
+~2 MB: `-O` 7.6–8.4 ms vs `-Osize` 8.8–9.0 ms (~15% slower).
+
+Chosen: **`-O` + strip** (both binaries roughly halved, no runtime cost), dSYMs kept in
+`build/` for symbolication.
+- `-Osize`: −0.7 MB of code (only touched pages are resident) for ~15% slower hot
+  loops; wrong trade for CPU efficiency.
+- Aggressive CMO: larger, no measurable gain.
+- LTO: `-lto=llvm-full` emits bitcode, and SwiftTerm's BuildInfoGenerator plugin
+  then fails to link (missing `.o`). Would need SwiftTerm build changes; out of scope.
+
+Note: on ecb6374 `footprint_mb.launch_1pane` reads 90–117 MB at 1.5 s and then drops
+to ~40 MB by 4 panes, independent of build flags (unstripped default shows the same).
+That's a transient startup spike in app code, not a build-setting effect.
