@@ -127,6 +127,18 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertEqual(s.detail, "step 4")
     }
 
+    /// Regression: an answered prompt stays on screen when the next command prints nothing.
+    func testAnsweredPromptFollowedBySilentCommandIsNotWaiting() {
+        let s = eval("sleep 11", "Deploy to prod? [y/N] n\nme@mac app % sleep 11")
+        XCTAssertEqual(s.state, .running)
+    }
+
+    func testQuestionAboveMenuIsWaitingAndShowsQuestion() {
+        let s = eval("claude", "Do you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently")
+        XCTAssertEqual(s.state, .waiting)
+        XCTAssertEqual(s.detail, "Do you want to proceed?")
+    }
+
     func testClaudePermissionMenu() {
         let s = eval("claude", "Do you want to make this edit to App.swift?\n❯ 1. Yes\n  2. No", fullScreen: true)
         XCTAssertEqual(s.state, .waiting)

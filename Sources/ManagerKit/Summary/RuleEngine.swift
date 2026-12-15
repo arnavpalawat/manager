@@ -58,9 +58,10 @@ public enum RuleEngine {
             return idleStatus(ctx, lines: lines)
         }
 
-        // 1. Waiting for input: only the last couple of meaningful lines count.
-        let tail = lines.filter { !$0.isEmpty }.suffix(3)
-        if let prompt = tail.last(where: { line in Rules.waiting.contains { $0.matches(line) } }) {
+        // 1. Waiting for input. A prompt counts only where the cursor is (the last line), so an
+        //    answered prompt left on screen above a silent command doesn't. Option menus are the
+        //    exception: the question sits above a "❯ 1. …" list, so look a few lines up for those.
+        if let prompt = waitingPrompt(in: lines) {
             return TermStatus(state: .waiting, headline: "\(command) · needs input", detail: prompt)
         }
 
@@ -88,6 +89,18 @@ public enum RuleEngine {
     }
 
     // MARK: Pieces
+
+    /// The prompt line if the program is waiting for input, else nil.
+    static func waitingPrompt(in lines: [String]) -> String? {
+        let nonEmpty = lines.filter { !$0.isEmpty }
+        guard let last = nonEmpty.last else { return nil }
+        if Rules.waiting.contains(where: { $0.matches(last) }) { return last }
+        // Menu: an option line among the last few, with the question (if any) just above it.
+        let tail = Array(nonEmpty.suffix(6))
+        guard let menuAt = tail.firstIndex(where: { Rules.menuOption.matches($0) }) else { return nil }
+        let question = tail[..<menuAt].last { line in Rules.waiting.contains { $0.matches(line) } }
+        return question ?? tail[menuAt]
+    }
 
     private static func idleStatus(_ ctx: TermContext, lines: [String]) -> TermStatus {
         guard let last = ctx.lastCommand else {
@@ -198,9 +211,11 @@ enum Rules {
         Pattern(#"(?i)press (any key|enter|return)"#),
         Pattern(#"(?i)(do you want to|would you like to|are you sure|continue\?|proceed\?)"#),
         Pattern(#"^\?\s.+"#),                       // inquirer / npm init style prompts
-        Pattern(#"^❯\s*\d+\.\s"#),                  // numbered menu (e.g. Claude Code permission prompt)
         Pattern(#"(?i)^enter [^:]{1,40}:\s*$"#),
     ]
+
+    /// Highlighted numbered option (e.g. Claude Code's permission menu).
+    static let menuOption = Pattern(#"^[❯›>]\s*\d+\.\s"#)
 
     static let errors: [Pattern] = [
         Pattern(#"(^|\s)error(\[E\d+\])?:"#, [.caseInsensitive]),   // rustc, swiftc, clang, tsc, generic
