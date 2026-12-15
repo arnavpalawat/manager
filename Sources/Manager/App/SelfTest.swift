@@ -293,6 +293,16 @@ enum SelfTest {
         if !ok { failures += 1 }
     }
 
+    /// Poll `cond` until it holds or `seconds` pass; prefer this to fixed sleeps, which flake under load.
+    static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if cond() { return true }
+            await step(0.1)
+        }
+        return cond()
+    }
+
     static func step(_ seconds: Double) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
     }

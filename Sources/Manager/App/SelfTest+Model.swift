@@ -250,13 +250,4 @@ extension SelfTest {
     private static func screenText(_ term: TermPane) -> String {
         ModelAttachment.screenRows(of: term.terminalView).map { $0.map(\.text).joined() }.joined(separator: "\n")
     }
-
-    private static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if cond() { return true }
-            await step(0.1)
-        }
-        return cond()
-    }
 }
