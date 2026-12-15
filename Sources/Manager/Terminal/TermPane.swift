@@ -139,7 +139,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
 
     /// What this terminal is doing (rule-based, free, local).
     private(set) var status = TermStatus(state: .idle, headline: "idle")
-    /// Called on main whenever `status` changes (dashboard, notifications).
+    /// Called on main whenever `status` or the git badge changes (dashboard, notifications).
     var onStatusChange: ((TermPane) -> Void)?
     private var lastAnalyzedOutput: CFAbsoluteTime = 0
     private var lastAnalysis: CFAbsoluteTime = 0
@@ -232,7 +232,9 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         statusBar.setGit(nil, inRepo: false)
         if let root {
             RepoMonitor.shared.subscribe(root, owner: self) { [weak self] status in
-                self?.statusBar.setGit(status, inRepo: true)
+                guard let self else { return }
+                self.statusBar.setGit(status, inRepo: true)
+                self.onStatusChange?(self) // badge is part of what the dashboard shows
             }
         }
         onRepoChange?(self)
