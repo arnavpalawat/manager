@@ -121,8 +121,39 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     // MARK: ActivityPolled
 
     func poll() {
-        guard isRunning, let dir = Introspect.cwd(of: shellPID) else { return }
-        updateCwd(dir)
+        guard isRunning else { return }
+        if let dir = Introspect.cwd(of: shellPID) { updateCwd(dir) }
+        updateForeground()
+    }
+
+    // MARK: Foreground job
+
+    struct Job: Equatable {
+        let pgid: pid_t
+        let command: String
+        let started: Date
+    }
+
+    /// The job owning the terminal right now; nil = the shell prompt.
+    private(set) var foreground: Job?
+    /// The most recent job that returned control to the shell, with how long it ran.
+    private(set) var lastFinished: (command: String, duration: TimeInterval, ended: Date)?
+
+    /// Compare the PTY's foreground process group with the shell: different = a command is running.
+    private func updateForeground() {
+        guard let fd = terminalView.process?.childfd,
+              let pg = Introspect.foregroundGroup(ptyFD: fd) else { return }
+        if pg == shellPID {
+            if let job = foreground {
+                lastFinished = (job.command, Date().timeIntervalSince(job.started), Date())
+                foreground = nil
+            }
+            return
+        }
+        guard foreground?.pgid != pg else { return }
+        var argv = Introspect.argv(of: pg)
+        if argv.isEmpty, let name = Introspect.name(of: pg) { argv = [name] }
+        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Date())
     }
 
     private func updateCwd(_ dir: String) {

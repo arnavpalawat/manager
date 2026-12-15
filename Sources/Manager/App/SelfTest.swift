@@ -129,6 +129,7 @@ enum SelfTest {
                 term.terminalView.send(txt: "cd '\(repo)'\n")
                 await step(2.5)
                 try? FileManager.default.removeItem(atPath: other)
+                await summaryChecks(term)
             } else {
                 check("focused pane is a terminal", false)
             }
