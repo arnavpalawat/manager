@@ -276,13 +276,16 @@ final class TilesViewController: NSViewController {
 extension TilesViewController {
     /// The current layout with what each tile is, for saving. Tiles of kinds that can't be
     /// recreated are dropped from the tree so the saved layout is always valid.
-    func snapshotLayout() -> SavedLayout? {
+    /// With `captureRunningCommands` (templates), a terminal running a job records that job's
+    /// command line with autostart, so the template recreates the running setup.
+    func snapshotLayout(captureRunningCommands: Bool = false) -> SavedLayout? {
         guard var tree else { return nil }
         var specs: [String: PaneSpec] = [:]
         for id in tree.leaves {
             switch panes[id] {
             case let t as TermPane:
-                let cmd = t.spec.startupCommand
+                let running = captureRunningCommands ? t.foreground.map { ProcArgs.shellCommand($0.argv) } : nil
+                let cmd = running.flatMap { $0.isEmpty ? nil : $0 } ?? t.spec.startupCommand
                 specs[id.uuidString] = PaneSpec(kind: .terminal, cwd: t.cwd ?? t.spec.cwd,
                                                 command: cmd, autostart: cmd != nil)
             case is GitPane: specs[id.uuidString] = PaneSpec(kind: .git)

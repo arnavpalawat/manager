@@ -209,6 +209,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         let pgid: pid_t
         let command: String
         let started: Date
+        /// Full argv, for re-creating the command (templates).
+        var argv: [String] = []
     }
 
     /// The job owning the terminal right now; nil = the shell prompt.
@@ -235,7 +237,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         guard foreground?.pgid != pg else { return false }
         var argv = Introspect.argv(of: pg)
         if argv.isEmpty, let name = Introspect.name(of: pg) { argv = [name] }
-        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Introspect.startTime(of: pg) ?? Date())
+        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Introspect.startTime(of: pg) ?? Date(),
+                         argv: argv)
         return true
     }
 

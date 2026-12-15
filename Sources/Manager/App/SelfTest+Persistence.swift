@@ -74,6 +74,30 @@ extension SelfTest {
         let onDisk = ws.store.load(WorkspaceList.self, from: WorkspaceController.file)
         check("workspaces.json lists both, most recent first", onDisk?.items.map(\.root).prefix(2) == [repo, other])
 
+        // Template: capture the layout plus a running command, then apply it to another folder.
+        if let term = tiles.focused.flatMap({ tiles.panes[$0] as? TermPane }) {
+            term.terminalView.send(txt: "sleep 30\n")
+            await waitFor(3) { term.foreground != nil }
+        }
+        let t = ws.saveTemplate(named: "selftest-template")
+        let tplFile = ws.store.url(Template.fileName(for: "selftest-template"))
+        check("template saved to templates/", FileManager.default.fileExists(atPath: tplFile.path))
+        check("template stores folders relative to ${root}",
+              t?.layout.panes.values.contains { $0.cwd?.hasPrefix(Template.rootToken) == true } == true)
+        check("template captures the running command",
+              t?.layout.panes.values.contains { $0.command == "sleep 30" && $0.autostart } == true)
+
+        if let t {
+            ws.open(other, layout: t.instantiate(root: other))
+            await step(1.5)
+            let terms = tiles.panes.values.compactMap { $0 as? TermPane }
+            check("template recreates the tiles", tiles.panes.count == t.layout.panes.count && tiles.gitPane != nil)
+            check("template expands ${root} to the new folder", terms.contains { $0.spec.cwd == other })
+            await waitFor(3) { terms.contains { $0.foreground?.command == "sleep 30" } }
+            check("template autostarts its command", terms.contains { $0.foreground?.command == "sleep 30" })
+        }
+        check("templates list includes it", ws.templates().contains { $0.name == "selftest-template" })
+
         // Launcher: shown without spawning shells; Skip opens home.
         tiles.deferFirstTerminal = true
         if let window = tiles.view.window { ws.showLauncher(over: window) }

@@ -75,6 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             sub.delegate = workspaces
             recent.submenu = sub
             fileMenu.addItem(recent)
+            fileMenu.addItem(.separator())
+            let fromTemplate = NSMenuItem(title: WorkspaceController.templatesMenuTitle, action: nil, keyEquivalent: "")
+            let tsub = NSMenu(title: WorkspaceController.templatesMenuTitle)
+            tsub.delegate = workspaces
+            fromTemplate.submenu = tsub
+            fileMenu.addItem(fromTemplate)
+            let save = NSMenuItem(title: "Save Layout as Template…", action: #selector(WorkspaceController.saveLayoutAsTemplate(_:)), keyEquivalent: "s")
+            save.keyEquivalentModifierMask = [.command, .option]
+            save.target = workspaces
+            fileMenu.addItem(save)
         }
     }
 
