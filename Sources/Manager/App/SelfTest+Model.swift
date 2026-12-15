@@ -7,7 +7,8 @@ extension SelfTest {
     /// straight into the emulator, so no real Claude session (or account) is involved.
     static func modelChecks(_ tiles: TilesViewController) async {
         let coord = ModelCoordinator.shared
-        let originalGlobal = coord.global
+        let originalProfiles = coord.profiles, originalGlobal = coord.global
+        defer { coord.setProfiles(originalProfiles) }
         defer { coord.setGlobal(originalGlobal) }
 
         check("toolbar has the Claude model dropdown",
@@ -25,19 +26,41 @@ extension SelfTest {
             term.terminalView.send(txt: "whence -w claude\n")
             await step(0.8)
             check("shell has the claude() launcher function", screenText(term).contains("claude: function"))
-            check("launch file holds the global choice", launchFile() == LaunchConfig(orchestrator: coord.global).fileContents)
+            check("launch file holds the global choice", launchFile() == coord.launchConfig(for: coord.global).fileContents)
 
-            coord.setGlobal(.named("haiku"))
+            coord.setGlobal(.model("haiku"))
             check("global change rewrites the launch file", launchFile() == "model=haiku\n")
             check("pane dropdown shows the global choice",
-                  model.popup.menu?.item(withTag: ModelAttachment.globalTag)?.title == "Global · Haiku")
-            model.setOverride(.named("sonnet"))
+                  model.popup.menu?.item(withTag: ModelMenu.globalTag)?.title == "Global · Haiku")
+            model.setOverride(.model("sonnet"))
             check("pane choice rewrites the launch file", launchFile() == "model=sonnet\n")
-            coord.setGlobal(.named("opus"))
+            coord.setGlobal(.model("opus"))
             check("global change leaves an overridden pane alone", launchFile() == "model=sonnet\n")
             model.setOverride(nil)
             check("clearing the pane choice follows global again", launchFile() == "model=opus\n")
             check("no claude running → nothing queued", model.pending == nil && !coord.isRetrying)
+
+            // Profiles
+            var set = coord.profiles
+            let cheap = ModelProfile(name: "SelfTest Cheap", orchestrator: .named("sonnet"), subagent: .named("haiku"),
+                                     forceSubagent: true, fallback: ["haiku"])
+            set.upsert(cheap)
+            coord.setProfiles(set)
+            check("toolbar lists a new profile", toolbarTitles(tiles).contains("SelfTest Cheap"))
+            check("pane dropdown lists a new profile", model.popup.itemTitles.contains("SelfTest Cheap"))
+            coord.setGlobal(.profile(cheap.id))
+            check("profile writes main, subagent, force and fallback",
+                  launchFile() == "model=sonnet\nsubagent=haiku\nsubagent_force=1\nfallback=haiku\n")
+            var edited = cheap
+            edited.subagent = .named("sonnet")
+            set.upsert(edited)
+            coord.setProfiles(set)
+            check("editing the profile rewrites the launch file",
+                  launchFile() == "model=sonnet\nsubagent=sonnet\nsubagent_force=1\nfallback=haiku\n")
+            set.remove(cheap.id)
+            coord.setProfiles(set)
+            check("deleting the selected profile falls back to Default",
+                  coord.global == .default && launchFile() == coord.launchConfig(for: .default).fileContents)
         } else {
             print("SKIP  shell integration checks ($SHELL is not zsh)")
         }
@@ -53,7 +76,35 @@ extension SelfTest {
         }
         tiles.focus(term.paneID)
 
+        editorChecks()
         await liveSwitchChecks(term, model)
+    }
+
+    /// The editor's validation and save, without presenting it modally.
+    private static func editorChecks() {
+        let editor = ProfileEditorController(profiles: ModelCoordinator.shared.profiles)
+        _ = editor.view
+        var saved: ProfileSet?
+        editor.onSave = { saved = $0 }
+        check("editor opens on Default with name locked", !editor.nameField.isEnabled)
+        editor.addProfile()
+        editor.nameField.stringValue = "Edited"
+        editor.mainBox.stringValue = "not a model!"
+        editor.fieldChanged(nil)
+        check("editor refuses an invalid model name", !editor.saveButton.isEnabled)
+        editor.mainBox.stringValue = "opus"
+        editor.fallbackBoxes[0].stringValue = "sonnet"
+        editor.fieldChanged(nil)
+        check("editor accepts a valid one", editor.saveButton.isEnabled)
+        editor.save(nil)
+        let p = saved?.profiles.first { $0.name == "Edited" }
+        check("editor saves the new profile", p?.orchestrator == .named("opus") && p?.fallback == ["sonnet"])
+        editor.removeSelected()
+    }
+
+    private static func toolbarTitles(_ tiles: TilesViewController) -> [String] {
+        let item = tiles.view.window?.toolbar?.items.first { $0.itemIdentifier == MainToolbar.modelItem }
+        return (item?.view as? NSPopUpButton)?.itemTitles ?? []
     }
 
     private static func liveSwitchChecks(_ term: TermPane, _ model: ModelAttachment) async {
@@ -73,7 +124,7 @@ extension SelfTest {
         guard up else { return }
 
         drawClaude(term, box: "❯ ", footer: "  ⏵⏵ auto mode on · esc to interrupt")
-        model.setOverride(.named("sonnet"))
+        model.setOverride(.model("sonnet"))
         await step(0.6)
         check("busy session: switch is queued, nothing typed", model.pending == .named("sonnet") && sent.isEmpty)
         check("busy session: retry loop running", ModelCoordinator.shared.isRetrying)
@@ -85,9 +136,27 @@ extension SelfTest {
               sent == [ModelSwitchPlan.stashKey, "/model sonnet", "\r"])
         check("switch dequeued after sending", model.pending == nil && model.queuedLabel.isHidden)
 
+        // A profile with the same main model but another subagent model: launch-only change.
+        sent.removeAll()
+        var set = ModelCoordinator.shared.profiles
+        let same = ModelProfile(name: "SelfTest Same Main", orchestrator: .named("sonnet"), subagent: .named("haiku"))
+        set.upsert(same)
+        ModelCoordinator.shared.setProfiles(set)
+        drawClaude(term, box: "❯ ", footer: "  ⏵⏵ auto mode on")
+        model.setOverride(.profile(same.id))
+        await step(0.8)
+        check("subagent-only change types nothing into a live session", sent.isEmpty && model.pending == nil)
+        // Leave the profile before deleting it (deleting a profile in use falls back to Default,
+        // which is a main-model change and would be typed).
+        model.setOverride(.model("sonnet"))
+        set.remove(same.id)
+        ModelCoordinator.shared.setProfiles(set)
+        await step(0.5) // let any chunked writes land before the next check
+        check("leaving a profile with the same main model types nothing", sent.isEmpty)
+
         sent.removeAll()
         term.terminalView.feed(text: "\u{1b}[2J\u{1b}[H Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n")
-        model.setOverride(.named("haiku"))
+        model.setOverride(.model("haiku"))
         await step(1.0)
         check("dialog on screen: nothing typed", sent.isEmpty && model.pending == .named("haiku"))
 

@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.appearance = NSAppearance(named: .darkAqua)
         toolbar = MainToolbar()
         window.toolbar = toolbar.toolbar
+        ModelCoordinator.shared.onEditProfiles = { [weak self] in self?.editProfiles() }
         window.toolbarStyle = .unified
         window.contentViewController = mainSplit
         window.setFrameAutosaveName("ManagerMainWindow")
@@ -29,6 +30,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         if SelfTest.isRequested { SelfTest.run(main: mainSplit) } else if Bench.isRequested { Bench.run(main: mainSplit) }
+    }
+
+    /// "Edit Profiles…" from any model dropdown: one sheet on the main window.
+    @MainActor func editProfiles() {
+        guard mainSplit.presentedViewControllers?.isEmpty ?? true else { return }
+        let coord = ModelCoordinator.shared
+        var current: UUID?
+        if case .profile(let id) = coord.global { current = id }
+        let editor = ProfileEditorController(profiles: coord.profiles, selecting: current)
+        editor.onSave = { coord.setProfiles($0) }
+        mainSplit.presentAsSheet(editor)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

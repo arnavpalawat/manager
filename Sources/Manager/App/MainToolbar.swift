@@ -1,7 +1,7 @@
 import AppKit
 import ManagerKit
 
-/// Window toolbar. Holds the global Claude model dropdown, which every terminal without
+/// Window toolbar: the global Claude profile/model dropdown, which every terminal without
 /// its own choice follows.
 @MainActor
 final class MainToolbar: NSObject, NSToolbarDelegate {
@@ -13,13 +13,12 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
 
     override init() {
         super.init()
-        for c in ModelChoice.catalog { popup.addItem(withTitle: c.displayName) }
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: 12)
         popup.target = self
         popup.action = #selector(choose(_:))
-        popup.toolTip = "Claude model for all terminals that don't have their own. "
-            + "New `claude` sessions start with it; running sessions switch when their prompt is idle."
+        popup.toolTip = "Claude profile or model for all terminals that don't have their own. "
+            + "New `claude` sessions start with it; running sessions switch their main model when their prompt is idle."
         sync()
         coordinator.onGlobalChange = { [weak self] in self?.sync() }
 
@@ -28,14 +27,20 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
         toolbar.allowsUserCustomization = false
     }
 
+    /// Rebuild from the current profiles and select the global choice.
     private func sync() {
-        popup.selectItem(at: ModelChoice.catalog.firstIndex(of: coordinator.global) ?? 0)
+        popup.menu = ModelMenu.build(profiles: coordinator.profiles, globalTitle: nil)
+        ModelMenu.select(coordinator.global, in: popup)
     }
 
     @objc private func choose(_ sender: Any?) {
-        let i = popup.indexOfSelectedItem
-        guard ModelChoice.catalog.indices.contains(i) else { return }
-        coordinator.setGlobal(ModelChoice.catalog[i])
+        guard let item = popup.selectedItem else { return }
+        if item.tag == ModelMenu.editTag {
+            ModelMenu.select(coordinator.global, in: popup)
+            coordinator.onEditProfiles?()
+        } else if let s = ModelMenu.selection(of: item) {
+            coordinator.setGlobal(s)
+        }
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -50,8 +55,8 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         guard id == Self.modelItem else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
-        item.label = "Claude Model"
-        item.paletteLabel = "Claude Model"
+        item.label = "Claude"
+        item.paletteLabel = "Claude"
         item.toolTip = popup.toolTip
         item.view = popup
         return item

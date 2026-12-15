@@ -10,7 +10,10 @@ import ManagerKit
 final class ModelCoordinator {
     static let shared = ModelCoordinator()
 
-    static let defaultsKey = "claudeModel.global"
+    static let defaultsKey = "claudeModel.selection"
+    static let profilesKey = "claudeModel.profiles"
+    /// Written by the first version (a bare model name); read once to migrate.
+    static let legacyKey = "claudeModel.global"
     /// How often queued live switches re-check the screen. Runs only while one is queued.
     static let retryInterval: TimeInterval = 0.4
 
@@ -18,9 +21,13 @@ final class ModelCoordinator {
     /// False if the runtime couldn't be created: terminals then start without integration.
     private(set) var integrationReady = false
 
-    private(set) var global: ModelChoice
-    /// Refreshes the toolbar popup.
+    /// The toolbar's selection: what every terminal without its own choice uses.
+    private(set) var global: ModelSelection
+    private(set) var profiles: ProfileSet
+    /// Refreshes the toolbar popup (selection or profile list changed).
     var onGlobalChange: (() -> Void)?
+    /// Opens the profile editor (set by the app delegate, which owns the window).
+    var onEditProfiles: (() -> Void)?
 
     private var attachments: [PaneID: Weak] = [:]
     private struct Weak { weak var value: ModelAttachment? }
@@ -28,9 +35,20 @@ final class ModelCoordinator {
     private var timer: DispatchSourceTimer?
 
     private init() {
-        global = UserDefaults.standard.string(forKey: Self.defaultsKey)
-            .flatMap(ModelChoice.init(storedValue:)) ?? .inherit
+        let d = UserDefaults.standard
+        profiles = d.data(forKey: Self.profilesKey)
+            .flatMap { try? JSONDecoder().decode(ProfileSet.self, from: $0) } ?? ProfileSet()
+        if let s = d.string(forKey: Self.defaultsKey).flatMap(ModelSelection.init(storedValue:)) {
+            global = profiles.validated(s)
+        } else if let legacy = d.string(forKey: Self.legacyKey).flatMap(ModelChoice.init(storedValue:)),
+                  let name = legacy.launchName {
+            global = .model(name)
+        } else {
+            global = .default
+        }
     }
+
+    func launchConfig(for s: ModelSelection) -> LaunchConfig { profiles.resolve(s) }
 
     /// Call once at launch, before any terminal starts.
     func prepare() {
@@ -60,16 +78,16 @@ final class ModelCoordinator {
     func sessionEnvironment(for pane: PaneID, shell: String,
                             base: [String: String], globalEnv: [String: String]) -> [String: String?] {
         guard integrationReady, ShellIntegration.supports(shell: shell) else { return [:] }
-        do { try runtime.writeLaunch(LaunchConfig(orchestrator: global), for: pane) } catch { return [:] }
+        do { try runtime.writeLaunch(launchConfig(for: global), for: pane) } catch { return [:] }
         return ShellIntegration.environment(
             userZDOTDIR: globalEnv["ZDOTDIR"] ?? base["ZDOTDIR"],
             zdotdir: runtime.zdotdir.path,
             modelFile: runtime.modelFile(for: pane).path)
     }
 
-    func writeLaunchFile(_ choice: ModelChoice, for pane: PaneID) {
+    func writeLaunchFile(_ config: LaunchConfig, for pane: PaneID) {
         guard integrationReady else { return }
-        do { try runtime.writeLaunch(LaunchConfig(orchestrator: choice), for: pane) } catch {
+        do { try runtime.writeLaunch(config, for: pane) } catch {
             NSLog("Manager: couldn't write model file for pane \(pane): \(error)")
         }
     }
@@ -90,12 +108,28 @@ final class ModelCoordinator {
 
     // MARK: Global choice
 
-    func setGlobal(_ choice: ModelChoice) {
-        guard choice != global else { return }
-        global = choice
-        UserDefaults.standard.set(choice.storedValue, forKey: Self.defaultsKey)
+    func setGlobal(_ selection: ModelSelection) {
+        let s = profiles.validated(selection)
+        guard s != global else { return }
+        global = s
+        UserDefaults.standard.set(s.storedValue, forKey: Self.defaultsKey)
         onGlobalChange?()
-        for a in liveAttachments { a.globalDidChange() }
+        for a in liveAttachments { a.selectionsDidChange() }
+    }
+
+    /// Replace the profile set (from the editor). Selections of deleted profiles fall back
+    /// to Default, and every terminal whose resolved config changed is updated.
+    func setProfiles(_ set: ProfileSet) {
+        guard set != profiles else { return }
+        profiles = set
+        if let data = try? JSONEncoder().encode(set) { UserDefaults.standard.set(data, forKey: Self.profilesKey) }
+        let g = set.validated(global)
+        if g != global {
+            global = g
+            UserDefaults.standard.set(g.storedValue, forKey: Self.defaultsKey)
+        }
+        onGlobalChange?()
+        for a in liveAttachments { a.selectionsDidChange() }
     }
 
     // MARK: Queued live switches

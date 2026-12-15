@@ -18,23 +18,26 @@ final class ModelAttachment: NSObject {
     let view: NSStackView
 
     /// nil = follow the global (toolbar) choice.
-    private(set) var override: ModelChoice?
-    /// A live switch waiting for a safe moment.
+    private(set) var override: ModelSelection?
+    /// A live switch of the main model, waiting for a safe moment.
     private(set) var pending: ModelChoice?
     var lastUserInput: CFAbsoluteTime = 0
+    /// The config last written to this terminal's launch file.
+    private(set) var applied: LaunchConfig
 
     /// Writes to this terminal's PTY. Set by TermPane; the self-test may replace it.
     var sendToTerminal: ((String) -> Void)?
 
     private weak var pane: TermPane?
     private let coordinator = ModelCoordinator.shared
-    static let globalTag = -1
     static let claudeProcessName = "claude"
 
     init(pane: TermPane) {
         self.pane = pane
         paneID = pane.paneID
         view = NSStackView(views: [queuedLabel, popup])
+        // The terminal was spawned with the global config (see ModelCoordinator.sessionEnvironment).
+        applied = coordinator.launchConfig(for: coordinator.global)
         super.init()
 
         let font = NSFont.systemFont(ofSize: 10.5)
@@ -43,15 +46,13 @@ final class ModelAttachment: NSObject {
         popup.isBordered = false
         popup.target = self
         popup.action = #selector(choose(_:))
-        popup.toolTip = "Claude model for this terminal. `claude` started here uses it; "
-            + "a running session switches when its prompt is idle."
         queuedLabel.font = font
         queuedLabel.textColor = Theme.gitModified
         queuedLabel.isHidden = true
         queuedLabel.toolTip = "Claude is busy or showing a dialog; the switch is typed once its prompt is idle."
         view.orientation = .horizontal
         view.spacing = 6
-        buildMenu()
+        rebuildMenu()
         coordinator.register(self)
     }
 
@@ -62,58 +63,70 @@ final class ModelAttachment: NSObject {
         refreshUI()
     }
 
-    var effective: ModelChoice { ModelChoice.effective(override: override, global: coordinator.global) }
+    /// The selection in force for this terminal.
+    var selection: ModelSelection { coordinator.profiles.validated(override ?? coordinator.global) }
 
     func ownsResponder(_ r: NSResponder) -> Bool { r === pane?.terminalView }
 
     // MARK: Menu
 
-    private func buildMenu() {
-        let menu = NSMenu()
-        let global = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        global.tag = Self.globalTag
-        menu.addItem(global)
-        menu.addItem(.separator())
-        for (i, c) in ModelChoice.catalog.enumerated() {
-            let item = NSMenuItem(title: c.displayName, action: nil, keyEquivalent: "")
-            item.tag = i
-            menu.addItem(item)
-        }
-        popup.menu = menu
+    private func rebuildMenu() {
+        let g = "Global · " + coordinator.profiles.displayName(coordinator.global)
+        popup.menu = ModelMenu.build(profiles: coordinator.profiles, globalTitle: g)
         refreshUI()
     }
 
     @objc private func choose(_ sender: Any?) {
-        guard let tag = popup.selectedItem?.tag else { return }
-        let choice: ModelChoice? = tag == Self.globalTag ? nil : ModelChoice.catalog[tag]
-        setOverride(choice)
-        // The popup took the click; hand the keyboard back to the terminal.
-        pane?.focusContent()
+        guard let item = popup.selectedItem else { return }
+        defer { pane?.focusContent() } // the popup took the click; hand the keyboard back
+        switch item.tag {
+        case ModelMenu.editTag:
+            refreshUI() // put the selection back
+            coordinator.onEditProfiles?()
+        case ModelMenu.globalTag:
+            setOverride(nil)
+        default:
+            if let s = ModelMenu.selection(of: item) { setOverride(s) }
+        }
     }
 
     /// Set this terminal's own choice (nil = follow global).
-    func setOverride(_ choice: ModelChoice?) {
-        let before = effective
-        override = choice
+    func setOverride(_ s: ModelSelection?) {
+        override = s.map(coordinator.profiles.validated)
         refreshUI()
-        if effective != before { effectiveDidChange() }
+        apply()
     }
 
-    func globalDidChange() {
-        refreshUI()
-        if override == nil { effectiveDidChange() }
+    /// The global choice or the profile list changed.
+    func selectionsDidChange() {
+        if let o = override { override = coordinator.profiles.validated(o) }
+        rebuildMenu()
+        apply()
     }
 
-    private func effectiveDidChange() {
-        coordinator.writeLaunchFile(effective, for: paneID)
-        queueLiveSwitch(effective)
+    /// Write the launch file if the resolved config changed; switch a live session's main
+    /// model only if that part changed (subagent/fallback can only apply at the next launch).
+    private func apply() {
+        let config = coordinator.launchConfig(for: selection)
+        guard config != applied else { return }
+        let mainChanged = config.orchestrator != applied.orchestrator
+        applied = config
+        coordinator.writeLaunchFile(config, for: paneID)
+        if mainChanged { queueLiveSwitch(config.orchestrator) }
+        refreshUI()
     }
 
     private func refreshUI() {
-        popup.menu?.item(withTag: Self.globalTag)?.title = "Global · " + coordinator.global.displayName
-        let tag = override.flatMap { o in ModelChoice.catalog.firstIndex(of: o) } ?? Self.globalTag
-        popup.selectItem(withTag: tag)
+        ModelMenu.select(override, in: popup)
         queuedLabel.isHidden = pending == nil
+        let summary: String
+        if case .profile(let id) = selection, let p = coordinator.profiles.profile(id) {
+            summary = ModelMenu.summary(p)
+        } else {
+            summary = "Main: " + coordinator.profiles.displayName(selection)
+        }
+        popup.toolTip = summary + "\nNew `claude` sessions here start with this. A running session "
+            + "switches its main model when its prompt is idle; subagent and fallback changes apply on next launch."
     }
 
     // MARK: Live switching
