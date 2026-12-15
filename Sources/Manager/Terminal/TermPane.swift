@@ -123,14 +123,18 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         }
     }
 
-    /// Kill the shell (SIGHUP to the process group via SwiftTerm).
+    /// End the shell like closing a terminal window does: SIGHUP, which interactive shells
+    /// honour (and forward to their jobs). SwiftTerm's terminate() only sends SIGTERM, which
+    /// zsh ignores, so before this the shell died only once the pane deallocated.
     func shutdown() {
         agents?.stop()
         model?.stop()
         ActivityPoller.shared.unregister(self)
         setRepo(nil)
         guard isRunning else { return }
+        let pid = shellPID
         terminalView.terminate()
+        if pid > 0 { kill(pid, SIGHUP) }
         isRunning = false
     }
 
