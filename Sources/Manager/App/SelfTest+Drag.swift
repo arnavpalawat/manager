@@ -109,17 +109,44 @@ extension SelfTest {
                         NSApp.postEvent(e, atStart: false)
                     }
                 }
-                // Wait for the posted sequence to be fully handled (slow under load).
-                _ = await waitUntil(3) { !tiles.drag.isActive && !tiles.drag.monitorsInstalled }
+                // Events are handled in order: once a sentinel posted after the sequence is
+                // dequeued, every event before it has been processed.
+                var seen = false
+                let marker = Int(arc4random())
+                let mon = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined) { e in
+                    if e.data1 == marker { seen = true; return nil }
+                    return e
+                }
+                if let sentinel = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                     subtype: 0, data1: marker, data2: 0) {
+                    NSApp.postEvent(sentinel, atStart: false)
+                }
+                let processed = await waitUntil(5) { seen }
+                if let mon { NSEvent.removeMonitor(mon) }
+                if !processed { check("drag: posted events were processed", false) }
             }
             let t8 = tiles.tree
+            // Other Manager windows (e.g. concurrent selftests) can steal focus; a drag is then
+            // cancelled by design, which makes the end-to-end swap inconclusive rather than failed.
+            var lostFocus = false
+            let nc = NotificationCenter.default
+            let focusObservers = [
+                nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in lostFocus = true },
+                nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { _ in lostFocus = true },
+            ]
+            defer { focusObservers.forEach { nc.removeObserver($0) } }
             await post([], from: two[0], to: two[1])
             check("drag: plain drag does not move tiles", tiles.tree == t8)
             await post([.option], from: two[0], to: two[1])
             check("drag: ⌥-drag (block select) does not move tiles", tiles.tree == t8)
             await post([.control, .option], from: two[0], to: two[1])
-            check("drag: ⌃⌥-drag through real events swaps tiles",
-                  await waitUntil(3) { tiles.tree == t8?.swapping(two[0], two[1]) })
+            let swapped = tiles.tree == t8?.swapping(two[0], two[1])
+            if !swapped && lostFocus {
+                print("SKIP  drag: ⌃⌥-drag through real events (window lost focus mid-drag; drag cancelled as designed)")
+            } else {
+                check("drag: ⌃⌥-drag through real events swaps tiles", swapped)
+            }
         } else {
             check("drag: two panes left for end-to-end check", false)
         }
