@@ -25,9 +25,9 @@ final class SessionRuntimeTests: XCTestCase {
         let rt = SessionRuntime(parent: parent, pid: 1)
         try rt.prepare()
         let id = UUID()
-        try rt.writeModel(.named("sonnet"), for: id)
-        XCTAssertEqual(try String(contentsOf: rt.modelFile(for: id), encoding: .utf8), "sonnet")
-        try rt.writeModel(.inherit, for: id)
+        try rt.writeLaunch(LaunchConfig(orchestrator: .named("sonnet")), for: id)
+        XCTAssertEqual(try String(contentsOf: rt.modelFile(for: id), encoding: .utf8), "model=sonnet\n")
+        try rt.writeLaunch(LaunchConfig(), for: id)
         XCTAssertEqual(try String(contentsOf: rt.modelFile(for: id), encoding: .utf8), "")
         rt.removeModel(for: id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: rt.modelFile(for: id).path))
@@ -100,7 +100,7 @@ final class ShellIntegrationTests: XCTestCase {
         try "export USER_ZSHENV=1\n".write(to: dots.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
         try "export USER_ZSHRC=1\n".write(to: dots.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
         let fake = bin.appendingPathComponent("claude")
-        try "#!/bin/sh\necho \"ARGS:$*\"\n".write(to: fake, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho \"ARGS:$*\"\necho \"ENV:sub=${CLAUDE_CODE_SUBAGENT_MODEL-unset} force=${CLAUDE_CODE_SUBAGENT_MODEL_FORCE-unset}\"\n".write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
 
         let rt = SessionRuntime(parent: base, pid: 1)
@@ -118,7 +118,7 @@ final class ShellIntegrationTests: XCTestCase {
     func testUserStartupFilesLoadAndModelIsPassed() throws {
         let f = try fixture(userZDOTDIR: false)
         defer { f.cleanup() }
-        try f.rt.writeModel(.named("sonnet"), for: f.pane)
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("sonnet")), for: f.pane)
         let (status, out, err) = try runZsh(args: ["-i", "-c", probe + "mcp list"], env: f.env)
         XCTAssertEqual(status, 0, err)
         XCTAssertTrue(out.contains("Z=unset E=1 R=1 U=unset"), out)
@@ -128,7 +128,7 @@ final class ShellIntegrationTests: XCTestCase {
     func testUserZDOTDIRIsRestored() throws {
         let f = try fixture(userZDOTDIR: true)
         defer { f.cleanup() }
-        try f.rt.writeModel(.named("opus"), for: f.pane)
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("opus")), for: f.pane)
         let (_, out, _) = try runZsh(args: ["-i", "-c", probe], env: f.env)
         let dots = f.env[ShellIntegration.userZDOTDIRKey]!
         XCTAssertTrue(out.contains("Z=\(dots) E=1 R=1 U=unset"), out)
@@ -138,10 +138,10 @@ final class ShellIntegrationTests: XCTestCase {
     func testModelChangeAppliesToNextLaunchInSameShell() throws {
         let f = try fixture(userZDOTDIR: false)
         defer { f.cleanup() }
-        try f.rt.writeModel(.named("haiku"), for: f.pane)
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("haiku")), for: f.pane)
         let file = f.rt.modelFile(for: f.pane).path
         // Same shell: launch, then the app rewrites the file, then launch again.
-        let script = "claude; print -rn -- fable > \(file); claude"
+        let script = "claude; print -r -- model=fable > \(file); claude"
         let (_, out, _) = try runZsh(args: ["-i", "-c", script], env: f.env)
         XCTAssertTrue(out.contains("ARGS:--model haiku\n"), out)
         XCTAssertTrue(out.contains("ARGS:--model fable\n"), out)
@@ -151,18 +151,38 @@ final class ShellIntegrationTests: XCTestCase {
         let f = try fixture(userZDOTDIR: false)
         defer { f.cleanup() }
         let file = f.rt.modelFile(for: f.pane)
-        try f.rt.writeModel(.inherit, for: f.pane)
+        try f.rt.writeLaunch(LaunchConfig(), for: f.pane)
         var (_, out, _) = try runZsh(args: ["-i", "-c", "claude -p hi"], env: f.env)
         XCTAssertTrue(out.contains("ARGS:-p hi"), out)
 
-        try f.rt.writeModel(.named("sonnet"), for: f.pane)
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("sonnet")), for: f.pane)
         (_, out, _) = try runZsh(args: ["-i", "-c", "claude --model=opus; claude --model haiku"], env: f.env)
         XCTAssertTrue(out.contains("ARGS:--model=opus\n"), out)
         XCTAssertTrue(out.contains("ARGS:--model haiku\n"), out)
 
-        try "x; rm -rf /tmp/nope".write(to: file, atomically: true, encoding: .utf8)
+        try "model=x; rm -rf /tmp/nope\nsubagent=$(id)\nfallback=a,b,c,d\n".write(to: file, atomically: true, encoding: .utf8)
         (_, out, _) = try runZsh(args: ["-i", "-c", "claude"], env: f.env)
         XCTAssertTrue(out.contains("ARGS:\n"), out)
+    }
+
+    func testProfileSetsSubagentEnvAndFallback() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("opus"), subagent: .named("haiku"),
+                                          forceSubagent: true, fallback: ["sonnet", "haiku"]), for: f.pane)
+        var (_, out, _) = try runZsh(args: ["-i", "-c", "claude -c"], env: f.env)
+        XCTAssertTrue(out.contains("ARGS:--model opus --fallback-model sonnet,haiku -c\n"), out)
+        XCTAssertTrue(out.contains("ENV:sub=haiku force=1"), out)
+
+        try f.rt.writeLaunch(LaunchConfig(subagent: .named("sonnet")), for: f.pane)
+        (_, out, _) = try runZsh(args: ["-i", "-c", "claude"], env: f.env)
+        XCTAssertTrue(out.contains("ARGS:\n"), out)
+        XCTAssertTrue(out.contains("ENV:sub=sonnet force=unset"), out)
+
+        // Your own --fallback-model wins over the profile's.
+        try f.rt.writeLaunch(LaunchConfig(fallback: ["haiku"]), for: f.pane)
+        (_, out, _) = try runZsh(args: ["-i", "-c", "claude --fallback-model opus"], env: f.env)
+        XCTAssertTrue(out.contains("ARGS:--fallback-model opus\n"), out)
     }
 
     private func runZsh(args: [String], env: [String: String]) throws -> (Int32, String, String) {

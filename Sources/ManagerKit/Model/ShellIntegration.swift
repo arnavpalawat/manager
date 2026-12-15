@@ -43,28 +43,42 @@ public enum ShellIntegration {
       builtin source "${ZDOTDIR:-$HOME}/.zshenv"
     fi
 
-    # claude: start with the model chosen for this terminal in Manager, unless --model is given.
+    # claude: start with the models chosen for this terminal in Manager. The launch file holds
+    # key=value lines; every value is re-validated here. Flags you pass yourself win.
     claude() {
       emulate -L zsh
-      local model="" arg re='^[][A-Za-z0-9._-]+$'
-      if [[ -n "$\(modelFileKey)" && -r "$\(modelFileKey)" ]]; then
-        model="$(<"$\(modelFileKey)")"
+      local key value arg model="" subagent="" force="" fallback=""
+      local one='^[][A-Za-z0-9._-]+$' list='^[][A-Za-z0-9._-]+(,[][A-Za-z0-9._-]+){0,2}$'
+      local file="$\(modelFileKey)"
+      if [[ -n "$file" && -r "$file" ]]; then
+        while IFS='=' read -r key value; do
+          case "$key" in
+            model)          [[ "$value" =~ $one ]] && model="$value" ;;
+            subagent)       [[ "$value" =~ $one ]] && subagent="$value" ;;
+            subagent_force) [[ "$value" == 1 ]] && force=1 ;;
+            fallback)       [[ "$value" =~ $list ]] && fallback="$value" ;;
+          esac
+        done < "$file"
       fi
       for arg in "$@"; do
-        [[ "$arg" == --model || "$arg" == --model=* ]] && model=""
+        case "$arg" in
+          --model|--model=*) model="" ;;
+          --fallback-model|--fallback-model=*) fallback="" ;;
+        esac
       done
-      if [[ -n "$model" && "$model" =~ $re ]]; then
-        command claude --model "$model" "$@"
-      else
-        command claude "$@"
-      fi
+      local -a vars flags
+      [[ -n "$subagent" ]] && vars+=("CLAUDE_CODE_SUBAGENT_MODEL=$subagent")
+      [[ -n "$subagent" && -n "$force" ]] && vars+=("CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1")
+      [[ -n "$model" ]] && flags+=(--model "$model")
+      [[ -n "$fallback" ]] && flags+=(--fallback-model "$fallback")
+      command env "${vars[@]}" claude "${flags[@]}" "$@"
     }
 
     """
 }
 
 /// Per-launch scratch space: `<tmp>/manager-<pid>/` holding the zsh integration and one
-/// model file per pane. Owner-only permissions; removed on quit, and leftovers from
+/// launch file per pane. Owner-only permissions; removed on quit, and leftovers from
 /// crashed runs are removed on the next launch.
 public struct SessionRuntime: Sendable {
     public static let prefix = "manager-"
@@ -92,9 +106,9 @@ public struct SessionRuntime: Sendable {
     }
 
     /// Atomic replace, so a shell reading the file never sees a partial write.
-    /// `.inherit` writes an empty file (the shell function then adds no flag).
-    public func writeModel(_ choice: ModelChoice, for pane: UUID) throws {
-        try Data(choice.storedValue.utf8).write(to: modelFile(for: pane), options: .atomic)
+    /// An all-default config writes an empty file (the shell function then adds nothing).
+    public func writeLaunch(_ config: LaunchConfig, for pane: UUID) throws {
+        try Data(config.fileContents.utf8).write(to: modelFile(for: pane), options: .atomic)
     }
 
     public func removeModel(for pane: UUID) {

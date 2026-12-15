@@ -60,7 +60,7 @@ final class ModelCoordinator {
     func sessionEnvironment(for pane: PaneID, shell: String,
                             base: [String: String], globalEnv: [String: String]) -> [String: String?] {
         guard integrationReady, ShellIntegration.supports(shell: shell) else { return [:] }
-        do { try runtime.writeModel(global, for: pane) } catch { return [:] }
+        do { try runtime.writeLaunch(LaunchConfig(orchestrator: global), for: pane) } catch { return [:] }
         return ShellIntegration.environment(
             userZDOTDIR: globalEnv["ZDOTDIR"] ?? base["ZDOTDIR"],
             zdotdir: runtime.zdotdir.path,
@@ -69,7 +69,7 @@ final class ModelCoordinator {
 
     func writeLaunchFile(_ choice: ModelChoice, for pane: PaneID) {
         guard integrationReady else { return }
-        do { try runtime.writeModel(choice, for: pane) } catch {
+        do { try runtime.writeLaunch(LaunchConfig(orchestrator: choice), for: pane) } catch {
             NSLog("Manager: couldn't write model file for pane \(pane): \(error)")
         }
     }

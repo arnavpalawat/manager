@@ -25,18 +25,18 @@ extension SelfTest {
             term.terminalView.send(txt: "whence -w claude\n")
             await step(0.8)
             check("shell has the claude() launcher function", screenText(term).contains("claude: function"))
-            check("launch file holds the global choice", launchFile() == coord.global.storedValue)
+            check("launch file holds the global choice", launchFile() == LaunchConfig(orchestrator: coord.global).fileContents)
 
             coord.setGlobal(.named("haiku"))
-            check("global change rewrites the launch file", launchFile() == "haiku")
+            check("global change rewrites the launch file", launchFile() == "model=haiku\n")
             check("pane dropdown shows the global choice",
                   model.popup.menu?.item(withTag: ModelAttachment.globalTag)?.title == "Global · Haiku")
             model.setOverride(.named("sonnet"))
-            check("pane choice rewrites the launch file", launchFile() == "sonnet")
+            check("pane choice rewrites the launch file", launchFile() == "model=sonnet\n")
             coord.setGlobal(.named("opus"))
-            check("global change leaves an overridden pane alone", launchFile() == "sonnet")
+            check("global change leaves an overridden pane alone", launchFile() == "model=sonnet\n")
             model.setOverride(nil)
-            check("clearing the pane choice follows global again", launchFile() == "opus")
+            check("clearing the pane choice follows global again", launchFile() == "model=opus\n")
             check("no claude running → nothing queued", model.pending == nil && !coord.isRetrying)
         } else {
             print("SKIP  shell integration checks ($SHELL is not zsh)")
