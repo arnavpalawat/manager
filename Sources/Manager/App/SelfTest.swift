@@ -53,6 +53,13 @@ enum SelfTest {
                 let dir: Direction = isSideBySide(tiles, a, b) ? .right : .down
                 tiles.focusNeighbor(dir)
                 check("focus neighbour moves focus", tiles.focused == b)
+                // Re-applying an unchanged tree/pane set (what every focus change does)
+                // must not invalidate the tile layout.
+                tiles.view.layoutSubtreeIfNeeded()
+                let passes = tiles.layoutPasses
+                tiles.reapplyForTesting()
+                tiles.view.layoutSubtreeIfNeeded()
+                check("re-applying an unchanged layout doesn't relayout panes", tiles.layoutPasses == passes)
                 tiles.swapWithNeighbor(dir == .right ? .left : .up)
                 check("swap reorders panes", tiles.tree?.leaves == [b, a])
                 check("focus follows swapped pane", tiles.focused == b)
@@ -191,6 +198,7 @@ enum SelfTest {
                   == explorer.rootItems.filter(\.entry.isDirectory).count)
 
         explorerVC.viewer.open(repo + "/README.md")
+        await explorerVC.viewer.settled()
         check("viewer shows README text", explorerVC.viewer.displayedText.hasPrefix("# Manager"))
         explorerVC.showQuickOpen(nil)
         explorerVC.quickOpen.setQuery("layouttree")
@@ -201,22 +209,39 @@ enum SelfTest {
         check("⌘P frees its index on close", explorerVC.quickOpen.currentResults.isEmpty)
 
         explorerVC.viewer.open(repo + "/Package.swift")
+        await explorerVC.viewer.settled()
         check("viewer highlights Swift keywords", explorerVC.viewer.colorOfFirst("import") == Theme.syntax(.keyword))
+
+        // Rapid clicks: only the last request may land, whatever order loads finish in.
+        explorerVC.viewer.open(repo + "/README.md")
+        explorerVC.viewer.open(repo + "/Package.swift")
+        await explorerVC.viewer.settled()
+        check("viewer shows the last-clicked file", explorerVC.viewer.displayedText.hasPrefix("// swift-tools-version"))
+
+        let wide = NSTemporaryDirectory() + "selftest-\(getpid())-wide.txt"
+        FileManager.default.createFile(atPath: wide, contents: Data((String(repeating: "x", count: 400) + "\nshort\n").utf8))
+        explorerVC.viewer.open(wide)
+        await explorerVC.viewer.settled()
+        check("viewer doesn't wrap long lines",
+              explorerVC.viewer.documentWidth >= 400 * CodeViewerViewController.font.maximumAdvancement.width)
+        try? FileManager.default.removeItem(atPath: wide)
 
         let bin = NSTemporaryDirectory() + "selftest-\(getpid()).bin"
         FileManager.default.createFile(atPath: bin, contents: Data([0x7f, 0x45, 0x00, 0x01]))
         explorerVC.viewer.open(bin)
+        await explorerVC.viewer.settled()
         check("viewer refuses binary", explorerVC.viewer.displayedText.contains("Binary"))
         try? FileManager.default.removeItem(atPath: bin)
         explorerVC.viewer.open(repo + "/.build/debug/Manager") // multi-MB executable
+        await explorerVC.viewer.settled()
         check("viewer refuses oversized file", explorerVC.viewer.displayedText.contains("too large"))
         check("non-text placeholder is read-only", !explorerVC.viewer.isEditableForTesting)
 
-        editorChecks(explorerVC.viewer)
+        await editorChecks(explorerVC.viewer)
     }
 
     /// Edit → undo/redo → ⌘S on a 0600 .env.* file, through the real text view and menu actions.
-    static func editorChecks(_ viewer: CodeViewerViewController) {
+    static func editorChecks(_ viewer: CodeViewerViewController) async {
         let fm = FileManager.default
         let dir = NSTemporaryDirectory() + "selftest-editor-\(getpid())"
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -225,6 +250,7 @@ enum SelfTest {
         fm.createFile(atPath: env, contents: Data("# c\nA=1\n".utf8), attributes: [.posixPermissions: 0o600])
 
         viewer.open(env)
+        await viewer.settled()
         check("editor: text file is editable", viewer.isEditableForTesting)
         check("editor: .env.* highlights comments", viewer.colorOfFirst("# c") == Theme.syntax(.comment))
         check("editor: freshly opened file is clean", !viewer.hasUnsavedChanges && !viewer.headerText.hasPrefix("●"))
@@ -246,6 +272,20 @@ enum SelfTest {
               (try? fm.attributesOfItem(atPath: env))?[.posixPermissions] as? Int == 0o600)
         check("editor: saved file is clean", !viewer.hasUnsavedChanges && !viewer.headerText.hasPrefix("●"))
         check("editor: leaving a clean file needs no prompt", viewer.confirmLeavingUnsavedChanges())
+
+        // The no-wrap container is sized on load; a longer typed line must grow it, not wrap.
+        viewer.typeForTesting(String(repeating: "y", count: 300))
+        check("editor: typed long line widens the document, no wrap",
+              viewer.documentWidth >= 300 * CodeViewerViewController.font.maximumAdvancement.width)
+        NSApp.sendAction(Selector(("undo:")), to: window, from: nil) // leave it clean: no save prompt later
+        check("editor: undo of long line leaves file clean", !viewer.hasUnsavedChanges)
+
+        // While a load is pending the outgoing file is frozen, so no edit can be lost to the swap.
+        viewer.open(dir + "/missing")
+        check("editor: outgoing file is read-only while the next one loads", !viewer.isEditableForTesting)
+        await viewer.settled()
+        check("editor: header and content land together", viewer.headerText.hasSuffix("/missing")
+              && viewer.displayedText.contains("Cannot read"))
     }
 
     static func check(_ name: String, _ ok: Bool) {

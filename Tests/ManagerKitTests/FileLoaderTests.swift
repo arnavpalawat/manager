@@ -29,4 +29,23 @@ final class FileLoaderTests: XCTestCase {
     func testMissingFile() {
         XCTAssertEqual(FileLoader.load("/nonexistent/\(UUID())"), .unreadable)
     }
+
+    func testFIFOIsRefusedWithoutBlocking() {
+        let p = (NSTemporaryDirectory() as NSString).appendingPathComponent("fl-fifo-\(UUID().uuidString)")
+        XCTAssertEqual(mkfifo(p, 0o600), 0)
+        defer { unlink(p) }
+        XCTAssertEqual(FileLoader.load(p), .unreadable)
+    }
+
+    func testDirectoryIsUnreadable() {
+        XCTAssertEqual(FileLoader.load(NSTemporaryDirectory()), .unreadable)
+    }
+
+    func testExactlyAtLimitLoads() {
+        XCTAssertEqual(FileLoader.load(tmp(Data(repeating: 0x41, count: 10)), maxBytes: 10), .text("AAAAAAAAAA"))
+    }
+
+    func testEmptyFile() {
+        XCTAssertEqual(FileLoader.load(tmp(Data())), .text(""))
+    }
 }

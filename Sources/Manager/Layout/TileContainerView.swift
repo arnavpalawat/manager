@@ -7,7 +7,8 @@ import ManagerKit
 final class TileContainerView: NSView {
     static let gap: CGFloat = 1
 
-    var tree: LayoutNode? { didSet { needsLayout = true } }
+    /// Re-layout only on real changes: focus moves alone just reposition the ring.
+    var tree: LayoutNode? { didSet { if oldValue != tree { needsLayout = true } } }
     var focused: PaneID? { didSet { if oldValue != focused { layoutFocusRing() } } }
 
     /// Pane views keyed by id; the controller owns their lifecycle.
@@ -31,13 +32,18 @@ final class TileContainerView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private func syncSubviews(old: [PaneID: NSView]) {
+        guard old.count != paneViews.count || paneViews.contains(where: { old[$0.key] !== $0.value }) else { return }
         for (id, v) in old where paneViews[id] !== v { v.removeFromSuperview() }
         for (_, v) in paneViews where v.superview !== self { addSubview(v, positioned: .below, relativeTo: nil) }
         needsLayout = true
     }
 
+    /// For tests: number of full layout passes.
+    private(set) var layoutPasses = 0
+
     override func layout() {
         super.layout()
+        layoutPasses += 1
         guard let tree else {
             dividers.forEach { $0.isHidden = true }
             return

@@ -216,6 +216,11 @@ final class TilesViewController: NSViewController {
 
     // MARK: Rendering
 
+    /// For tests: full layout passes of the tile container so far.
+    var layoutPasses: Int { container.layoutPasses }
+    /// For tests: push the current state to the container again, as focus changes do.
+    func reapplyForTesting() { apply() }
+
     private func apply() {
         container.paneViews = panes.mapValues { $0 as NSView }
         container.tree = tree

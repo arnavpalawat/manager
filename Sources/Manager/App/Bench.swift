@@ -14,6 +14,8 @@ enum Bench {
         Task { @MainActor in
             await SelfTest.step(1.5) // first shell up, window settled
             report("footprint_mb.launch_1pane", footprintMB())
+            let anyPane = tiles.panes.values.first as? TermPane
+            report("renderer_metal", anyPane?.terminalView.isUsingMetalRenderer == true ? 1 : 0)
 
             while tiles.panes.count < 4 { split(tiles) }
             await SelfTest.step(2)
@@ -22,15 +24,20 @@ enum Bench {
             while tiles.panes.count < 9 { split(tiles) }
             await SelfTest.step(2)
             report("footprint_mb.9panes", footprintMB())
+            // Login shells can still be printing their first prompt (rc files, slow
+            // machine); let that finish so the idle window measures idle.
+            await SelfTest.step(6)
 
             // Idle: 9 shells at a prompt, focused cursor blinking. Rendering pauses while
             // the window is occluded, so idle numbers are only comparable when visible == 1.
             report("window_visible", main.view.window?.occlusionState.contains(.visible) == true ? 1 : 0)
-            let idleSeconds = 20.0
+            // CPU and wakeups are separate windows: spawning `top` (a fork of this
+            // process) would otherwise be billed to the idle CPU figure.
+            let idleSeconds = 15.0
             let cpu0 = cpuSeconds()
-            let wakeups = await idleWakeups(seconds: idleSeconds)
+            await SelfTest.step(idleSeconds)
             report("idle_cpu_ms_per_s.9panes", (cpuSeconds() - cpu0) * 1000 / idleSeconds)
-            report("idle_wakeups_per_s.9panes", wakeups)
+            report("idle_wakeups_per_s.9panes", await idleWakeups(seconds: idleSeconds))
 
             // Flood: 2M lines through one pane. seq can't finish before the PTY
             // drains, so the marker file appearing ≈ terminal has parsed it all.
@@ -69,6 +76,8 @@ enum Bench {
             t0 = now()
             main.explorer.viewer.open(file)
             report("viewer_open_2mb.main_ms", (now() - t0) * 1000)
+            await main.explorer.viewer.settled()
+            report("viewer_open_2mb.total_ms", (now() - t0) * 1000)
             await SelfTest.step(1)
             report("viewer_open_2mb.footprint_delta_mb", footprintMB() - m0)
             try? FileManager.default.removeItem(atPath: file)
