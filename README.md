@@ -58,9 +58,24 @@ very little CPU, GPU and memory.
 - `.git` and `.DS_Store` are hidden. Symlinked folders can be browsed.
 - **Go to File (⌘P)**: fuzzy-find any file in the folder. In a repo it searches tracked and
   untracked files and skips ignored ones.
-- **Open Folder (⌘O)** chooses the workspace root: the explorer re-roots there and new
-  terminals start there.
+- **Open Folder (⌘O)** switches workspace: it saves the current folder's layout, then
+  restores the chosen folder's last layout (or opens one terminal there).
 - The explorer panel can be collapsed (⌘B).
+
+### Workspaces, templates and config
+- **Launcher**: at startup a sheet lists recent workspaces, with **Open Folder…** and
+  **Skip** (your home folder). No shell starts until you choose.
+- **Workspaces**: each folder remembers its tiles (terminals with their folders, git tile,
+  dashboard). Layouts are saved when you switch folders and when you quit. Saved commands
+  run again only if they're marked `autostart`. **File ▸ Open Recent** lists the last 20.
+- **Templates**: **File ▸ Save Layout as Template…** (⌥⌘S) records the tiles, folders
+  relative to the workspace (`${root}/api`) and the command each terminal is running
+  (for example `npm run dev`). **File ▸ New Workspace from Template**, or the launcher's
+  template picker, lays out any folder from it and starts those commands.
+- **Global config**: **Manager ▸ Edit Config…** (⌘,) opens `config.json`. Its `env`
+  variables go to every new terminal, in every workspace and repo. Edits are picked up when
+  you switch back to Manager. A typo keeps the last good settings and shows an error in the
+  window's subtitle.
 
 ### Editor
 - Click a file in the tree (or pick it with ⌘P) to open it below the explorer, and edit it
@@ -209,9 +224,13 @@ mgr uninstall                       # in each repo where you ran `mgr install`
 rm -rf /Applications/Manager.app
 ```
 
-The only other things Manager stores are the saved window position
-(`ManagerMainWindow`) in its user defaults domain, `dev.local.manager`, and, in repos
-where the channel was used, the `manager/` folder inside the repo's `.git` folder.
+Manager also stores:
+- its settings, workspaces and templates in `~/Library/Application Support/Manager/`
+  (`rm -rf` that folder to reset them);
+- the saved window position (`ManagerMainWindow`) in its user defaults domain,
+  `dev.local.manager`;
+- in repos where the channel was used, the `manager/` folder inside the repo's `.git`
+  folder.
 
 ---
 
@@ -219,7 +238,9 @@ where the channel was used, the `manager/` folder inside the repo's `.git` folde
 
 | Action | Shortcut |
 |---|---|
-| Open folder | ⌘O |
+| Open folder (switch workspace) | ⌘O |
+| Save layout as template | ⌥⌘S |
+| Edit config | ⌘, |
 | Save file | ⌘S |
 | Go to file | ⌘P |
 | Toggle explorer | ⌘B |
@@ -236,8 +257,42 @@ where the channel was used, the `manager/` folder inside the repo's `.git` folde
 | Cut / Copy / Paste / Select all | ⌘X / ⌘C / ⌘V / ⌘A |
 | Minimize / Hide / Quit | ⌘M / ⌘H / ⌘Q |
 
-New terminals and the explorer start in your home directory until you choose a folder
-with ⌘O.
+New terminals start in the workspace folder you chose in the launcher or with ⌘O.
+
+### Files in `~/Library/Application Support/Manager/`
+
+| File | What it holds |
+|---|---|
+| `config.json` | `env` (variables for every terminal), `scrollbackLines` (default 5000, 100–100000), `haikuSummaries` (default `false`) |
+| `workspaces.json` | Recent folders and their last layouts. Written by the app. |
+| `templates/<name>.json` | One template per file. You can edit these by hand. |
+
+Example `config.json`:
+
+```json
+{
+  "env": { "EDITOR": "code -w", "NODE_OPTIONS": "--max-old-space-size=4096" },
+  "scrollbackLines": 5000
+}
+```
+
+Example template, `templates/web.json`. A terminal with a `command` gets `autostart`
+by default:
+
+```json
+{
+  "name": "web",
+  "layout": {
+    "tree": { "split": { "axis": "horizontal", "ratio": 0.5,
+      "first":  { "leaf": { "_0": "A0000000-0000-0000-0000-000000000001" } },
+      "second": { "leaf": { "_0": "A0000000-0000-0000-0000-000000000002" } } } },
+    "panes": {
+      "A0000000-0000-0000-0000-000000000001": { "kind": "terminal", "cwd": "${root}", "command": "npm run dev" },
+      "A0000000-0000-0000-0000-000000000002": { "kind": "git" }
+    }
+  }
+}
+```
 
 ---
 
@@ -305,5 +360,3 @@ The main design rule is that anything you can test without a window goes in
 These are planned and **not implemented yet**:
 
 - A channel tile in the app, to read and post to a repo's agent channel without a terminal
-- Per-user global environment variables loaded from a config file. The plumbing exists
-  (`EnvBuilder`, `TilesViewController.globalEnv`), but nothing reads a config file yet.

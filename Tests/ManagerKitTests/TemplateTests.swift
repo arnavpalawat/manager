@@ -64,6 +64,22 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(store.loadTemplates().map(\.name), ["Alpha", "zeta"])
     }
 
+    /// The template and config examples in README.md must actually load.
+    func testReadmeExamplesDecode() throws {
+        let readme = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../README.md").standardizedFileURL
+        let text = try String(contentsOf: readme, encoding: .utf8)
+        let blocks = text.components(separatedBy: "```json\n").dropFirst().map { $0.components(separatedBy: "```")[0] }
+        let template = try XCTUnwrap(blocks.first { $0.contains("\"layout\"") })
+        let t = try JSONDecoder().decode(Template.self, from: Data(template.utf8))
+        XCTAssertTrue(t.layout.isValid)
+        let l = t.instantiate(root: "/r")
+        XCTAssertEqual(l.tree.leaves.compactMap { l.spec(for: $0)?.kind }, [.terminal, .git])
+        XCTAssertEqual(l.spec(for: l.tree.leaves[0])?.autostart, true)
+        let config = try XCTUnwrap(blocks.first { $0.contains("\"scrollbackLines\"") })
+        XCTAssertEqual(try JSONDecoder().decode(AppConfig.self, from: Data(config.utf8)).env["EDITOR"], "code -w")
+    }
+
     func testShellCommand() {
         XCTAssertEqual(ProcArgs.shellCommand(["/usr/local/bin/node", "/usr/local/bin/npm", "run", "dev"]), "npm run dev")
         XCTAssertEqual(ProcArgs.shellCommand(["node", "server.js"]), "node server.js")
