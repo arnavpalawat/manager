@@ -14,6 +14,8 @@ enum Bench {
         Task { @MainActor in
             await SelfTest.step(1.5) // first shell up, window settled
             report("footprint_mb.launch_1pane", footprintMB())
+            let anyPane = tiles.panes.values.first as? TermPane
+            report("renderer_metal", anyPane?.terminalView.isUsingMetalRenderer == true ? 1 : 0)
 
             while tiles.panes.count < 4 { split(tiles) }
             await SelfTest.step(2)

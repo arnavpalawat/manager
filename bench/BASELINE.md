@@ -29,3 +29,16 @@ Findings:
   last shells' startup. Measured cleanly, idle is 0.2–5.6 ms CPU/s with the window
   visible, and 0 ms/s from outside (`ps`) for a 1-pane app.
 - Footprint does not return after closing 8 panes.
+
+## Renderer comparison (commit after dcfdc94; `MANAGER_METAL=0|1 make bench`, interleaved runs)
+
+| metric | CoreGraphics | Metal |
+|---|---|---|
+| footprint_mb.launch_1pane | 25.4 / 25.6 | 92.7 / 91.9 |
+| idle_cpu_ms_per_s.9panes (visible) | 0.25 | 0.31 |
+| flood_2M_lines.wall_s | 4.38 / 4.81 | 4.00 / 4.11 |
+| flood_2M_lines.cpu_s | 1.80 / 2.55 | 1.79 / 1.58 |
+
+Metal costs ~66 MB more up front (device, pipelines, glyph atlas) for ~10% faster
+floods; idle is a tie. Default stays CoreGraphics pending a decision.
+Footprint at 4/9 panes swings ±60 MB run to run under memory pressure; not comparable.

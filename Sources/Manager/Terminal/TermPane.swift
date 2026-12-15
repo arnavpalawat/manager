@@ -145,6 +145,16 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         onRepoChange?(self)
     }
 
+    /// Renderer selection (see bench/BASELINE.md). `MANAGER_METAL=1|0` overrides, for measuring.
+    static var useMetal: Bool = ProcessInfo.processInfo.environment["MANAGER_METAL"] == "1"
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // SwiftTerm requires a window before switching; failure leaves CoreGraphics in place.
+        guard window != nil, Self.useMetal, !terminalView.isUsingMetalRenderer else { return }
+        try? terminalView.setUseMetal(true)
+    }
+
     // MARK: LocalProcessTerminalViewDelegate
 
     func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
