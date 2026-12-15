@@ -1,7 +1,7 @@
 APP := build/Manager.app
 BIN := .build/release/Manager
 
-.PHONY: build debug run test bundle clean
+.PHONY: build debug run test bundle clean selftest
 
 build:
 	swift build -c release
@@ -25,3 +25,7 @@ run: bundle
 
 clean:
 	rm -rf .build build
+
+# In-process UI smoke test against the live window (no Accessibility permission needed).
+selftest: debug
+	.build/debug/Manager --selftest

@@ -1,0 +1,80 @@
+import AppKit
+import Darwin
+import ManagerKit
+
+/// In-process UI smoke test, run with `Manager --selftest`.
+/// Drives real actions against the live window, prints PASS/FAIL lines, exits non-zero on failure.
+/// Exists because UI automation from outside needs Accessibility permissions.
+@MainActor
+enum SelfTest {
+    static var isRequested: Bool { CommandLine.arguments.contains("--selftest") }
+
+    private static var failures = 0
+
+    static func run(tiles: TilesViewController) {
+        Task { @MainActor in
+            await step(0.8) // let the first shell spawn
+            check("starts with one pane", tiles.panes.count == 1)
+            check("one shell process", childCount() == 1)
+
+            tiles.splitRight(nil)
+            await step(0.5)
+            check("split right → 2 panes", tiles.panes.count == 2)
+            check("panes side by side, no overlap", framesValid(tiles))
+
+            tiles.splitDown(nil)
+            await step(0.5)
+            check("split down → 3 panes", tiles.panes.count == 3)
+            check("three shell processes", childCount() == 3)
+            check("frames valid after nested split", framesValid(tiles))
+
+            tiles.closePane(nil)
+            await step(0.8)
+            check("close → 2 panes", tiles.panes.count == 2)
+            check("closed pane's shell is gone", childCount() == 2)
+            check("focus moved to a live pane", tiles.focused.map { tiles.panes[$0] != nil } ?? false)
+
+            extraChecks(tiles)
+            await step(0.3)
+
+            print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
+            fflush(stdout)
+            tiles.shutdown()
+            exit(failures == 0 ? 0 : 1)
+        }
+    }
+
+    /// Hook for later milestones to append checks.
+    static var extraChecks: (TilesViewController) -> Void = { _ in }
+
+    static func check(_ name: String, _ ok: Bool) {
+        print("\(ok ? "PASS" : "FAIL")  \(name)")
+        if !ok { failures += 1 }
+    }
+
+    static func step(_ seconds: Double) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+    }
+
+    /// Pane views must lie inside the container and not overlap each other.
+    static func framesValid(_ tiles: TilesViewController) -> Bool {
+        let bounds = tiles.view.bounds
+        let frames = tiles.panes.values.map(\.frame)
+        guard frames.allSatisfy({ $0.width > 10 && $0.height > 10 && bounds.contains($0) }) else { return false }
+        for i in frames.indices {
+            for j in frames.indices where j > i {
+                if frames[i].intersection(frames[j]).width > 0.5 && frames[i].intersection(frames[j]).height > 0.5 {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /// Number of live direct children of this process (the shells).
+    static func childCount() -> Int {
+        var pids = [pid_t](repeating: 0, count: 256)
+        let n = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return Int(max(0, n))
+    }
+}
