@@ -23,7 +23,9 @@ enum Bench {
             await SelfTest.step(2)
             report("footprint_mb.9panes", footprintMB())
 
-            // Idle: 9 shells at a prompt, focused cursor blinking.
+            // Idle: 9 shells at a prompt, focused cursor blinking. Rendering pauses while
+            // the window is occluded, so idle numbers are only comparable when visible == 1.
+            report("window_visible", main.view.window?.occlusionState.contains(.visible) == true ? 1 : 0)
             let idleSeconds = 20.0
             let cpu0 = cpuSeconds()
             let wakeups = await idleWakeups(seconds: idleSeconds)
