@@ -56,6 +56,8 @@ enum Bench {
             var t0 = now()
             main.explorer.setRoot(big)
             report("explorer_setroot_main_ms", (now() - t0) * 1000)
+            await main.explorer.tree.settled()
+            report("explorer_setroot_total_ms", (now() - t0) * 1000)
             report("explorer_setroot_entries", Double(main.explorer.tree.rootItems.count))
 
             // Viewer: a ~2 MB Swift file (just under the preview cap).

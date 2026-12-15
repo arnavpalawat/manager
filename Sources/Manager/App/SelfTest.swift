@@ -58,7 +58,7 @@ enum SelfTest {
                 check("expected two panes before navigation checks", false)
             }
 
-            explorerChecks(main.explorer)
+            await explorerChecks(main.explorer)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
@@ -69,16 +69,20 @@ enum SelfTest {
     }
 
     /// Run from the repo root (make selftest): the explorer should list it with gitignore dimming.
-    static func explorerChecks(_ explorerVC: ExplorerViewController) {
+    static func explorerChecks(_ explorerVC: ExplorerViewController) async {
         let explorer = explorerVC.tree
         let repo = FileManager.default.currentDirectoryPath
+        let before = explorer.rootItems.map(\.entry.path)
         explorer.setRoot(repo)
+        check("listing happens off the main thread", explorer.rootItems.map(\.entry.path) == before)
+        await explorer.settled()
         let byName = Dictionary(uniqueKeysWithValues: explorer.rootItems.map { ($0.entry.name, $0.entry) })
         check("explorer lists Sources/", byName["Sources"]?.isDirectory == true)
         check("explorer hides .git", byName[".git"] == nil)
         check("explorer dims gitignored .build", byName[".build"]?.isIgnored == true)
         if let sources = explorer.rootItems.first(where: { $0.entry.name == "Sources" }) {
             explorer.setExpanded(sources, true)
+            await explorer.settled()
             weak let child = sources.children?.first
             check("expanded folder lists children", child != nil)
             explorer.setExpanded(sources, false)
