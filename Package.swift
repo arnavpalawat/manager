@@ -15,6 +15,8 @@ let package = Package(
             "ManagerKit",
             .product(name: "SwiftTerm", package: "SwiftTerm"),
         ]),
+        // Agent channel CLI; installed next to the app binary and on PATH in its terminals.
+        .executableTarget(name: "mgr", dependencies: ["ManagerKit"]),
         .testTarget(name: "ManagerKitTests", dependencies: ["ManagerKit"]),
     ],
     swiftLanguageModes: [.v5]

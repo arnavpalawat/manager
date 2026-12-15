@@ -60,7 +60,8 @@ final class TilesViewController: NSViewController {
 
     private func start(_ pane: TilePane) {
         (pane as? TermPane)?.start(
-            environment: EnvBuilder.build(base: ProcessInfo.processInfo.environment, global: globalEnv))
+            environment: EnvBuilder.build(base: ProcessInfo.processInfo.environment, global: globalEnv,
+                                          appendPath: Bundle.main.executableURL?.deletingLastPathComponent().path))
     }
 
     private func openFirstTerminal() {

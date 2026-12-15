@@ -31,6 +31,26 @@ public enum ProcessTree {
         }
     }
 
+    /// Parent of `pid`, or nil if it doesn't exist.
+    public static func parent(of pid: Int32) -> Int32? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int32(bitPattern: info.pbi_ppid)
+    }
+
+    /// `pid`'s ancestors, nearest first, stopping at launchd (pid 1) or after `limit` hops.
+    public static func ancestors(of pid: Int32, limit: Int = 32,
+                                 parent: (Int32) -> Int32? = { ProcessTree.parent(of: $0) }) -> [Int32] {
+        var out: [Int32] = []
+        var cur = pid
+        while out.count < limit, let p = parent(cur), p > 1, p != pid, !out.contains(p) {
+            out.append(p)
+            cur = p
+        }
+        return out
+    }
+
     /// Wall-clock start time of `pid` in seconds since 1970, or nil if it doesn't exist.
     public static func startTime(of pid: Int32) -> Double? {
         var info = proc_bsdinfo()

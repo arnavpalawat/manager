@@ -17,6 +17,7 @@ bundle: build
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp $(BIN) $(APP)/Contents/MacOS/Manager
+	cp .build/release/mgr $(APP)/Contents/MacOS/mgr
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
 	codesign --force --sign - $(APP) >/dev/null
 
