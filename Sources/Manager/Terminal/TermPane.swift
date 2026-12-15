@@ -46,6 +46,9 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
 
         terminalView.processDelegate = self
         terminalView.changeScrollback(TermPane.scrollbackLines)
+        // A blinking caret is a perpetual Core Animation that makes WindowServer composite
+        // every frame while focused; a steady caret costs nothing at idle.
+        terminalView.setCursorStyle(.steadyBlock)
         terminalView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         terminalView.nativeBackgroundColor = Theme.terminalBackground
         terminalView.nativeForegroundColor = Theme.terminalForeground
