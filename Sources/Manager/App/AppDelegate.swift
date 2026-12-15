@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keys.menu = mainMenu
         mainMenu.apply(KeymapStore.shared.keymap)
         NSApp.mainMenu = mainMenu.menu
+        // Must install after ModelCoordinator.prepare(): local monitors run in install order, and
+        // its typing tracker has to see keys this dispatcher consumes (self-test guards this).
         keys.install()
         keymapObserver = NotificationCenter.default.addObserver(
             forName: KeymapStore.didChange, object: nil, queue: .main

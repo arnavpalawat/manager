@@ -35,6 +35,19 @@ extension SelfTest {
         let ev = side ? optRight : keyEvent(125, "\u{F701}", [.option, .function, .numericPad], window: w)
         check("keys: ⌥-arrow dispatch moves pane focus", keys.handle(ev) && tiles.focused == leaves[1])
 
+        // Keys the dispatcher consumes but that still type into the terminal (here ⌘← → ^A)
+        // must still reach the model picker's typing tracker (another local monitor), so a
+        // queued model switch never types over them.
+        tiles.focus(leaves[0])
+        if let pane = tiles.panes[leaves[0]] as? TermPane, let model = pane.model {
+            let before = model.lastUserInput
+            NSApp.sendEvent(keyEvent(kLeft, "\u{F702}", [.command, .function, .numericPad], window: w))
+            check("keys: consumed terminal keys still count as typing for the model picker",
+                  model.lastUserInput > before)
+        } else {
+            print("SKIP  keys: model picker not attached to this terminal")
+        }
+
         keys.isSuspended = true
         check("keys: suspended dispatcher passes everything", keys.resolve(optRight) == nil)
         keys.isSuspended = false
