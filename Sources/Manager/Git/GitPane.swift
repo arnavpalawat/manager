@@ -17,10 +17,6 @@ final class GitPane: NSView, TilePane {
         var commits: [GitCommit]
     }
 
-    // Refresh coalescing (touched on main only).
-    private var inFlight = false
-    private var pending = false
-
     init(id: PaneID = PaneID()) {
         paneID = id
         textView = NSTextView(usingTextLayoutManager: true)
@@ -54,37 +50,45 @@ final class GitPane: NSView, TilePane {
     // MARK: TilePane
 
     func focusContent() { window?.makeFirstResponder(textView) }
-    func shutdown() { repoRoot = nil }
+    func shutdown() { setRepo(nil) }
 
     // MARK: Data
 
-    /// Point the tile at a repo root (nil = not in a repo). Refreshes if it changed.
+    /// Point the tile at a repo root (nil = not in a repo). Status comes from the shared
+    /// RepoMonitor (live via FSEvents); the commit log is re-read only when HEAD moves.
     func setRepo(_ root: String?) {
         guard root != repoRoot else { return }
+        if let old = repoRoot { RepoMonitor.shared.unsubscribe(old, owner: self) }
         repoRoot = root
         snapshot = nil
         render()
-        refresh()
+        guard let root else { return }
+        RepoMonitor.shared.subscribe(root, owner: self) { [weak self] status in
+            self?.statusChanged(status, root: root)
+        }
     }
 
-    /// Re-read git state off the main thread. Calls made while a refresh runs collapse into one.
-    func refresh() {
-        guard let root = repoRoot else { return }
-        if inFlight { pending = true; return }
-        inFlight = true
+    private func statusChanged(_ status: GitStatus?, root: String) {
+        guard repoRoot == root else { return }
+        let headMoved = snapshot == nil || snapshot?.status?.oid != status?.oid
+        var next = snapshot ?? Snapshot(root: root, status: nil, commits: [])
+        next.status = status
+        snapshot = next
+        render()
+        guard headMoved else { return }
         queue.async { [weak self] in
-            let snap = Snapshot(root: root, status: GitRepo.status(root), commits: GitRepo.log(root))
+            let commits = GitRepo.log(root)
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.inFlight = false
                 // Drop results for a repo we've since moved away from.
-                if self.repoRoot == root, snap != self.snapshot {
-                    self.snapshot = snap
-                    self.render()
-                }
-                if self.pending { self.pending = false; self.refresh() }
+                guard let self, self.repoRoot == root, self.snapshot?.commits != commits else { return }
+                self.snapshot?.commits = commits
+                self.render()
             }
         }
+    }
+
+    deinit {
+        if let root = repoRoot { RepoMonitor.shared.unsubscribe(root, owner: self) }
     }
 
     // MARK: Rendering

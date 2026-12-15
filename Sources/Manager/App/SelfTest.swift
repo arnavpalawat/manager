@@ -73,8 +73,27 @@ enum SelfTest {
             check("⌘G keeps focus in the terminal", tiles.focused == focusBefore)
             check("git tile shows current branch '\(branch)'", tiles.gitPane?.renderedText.contains("⎇ " + branch) == true)
             check("git tile shows recent commits", tiles.gitPane?.renderedText.contains("RECENT COMMITS") == true)
+
+            // Live refresh via FSEvents.
+            let probe = "selftest-probe-\(getpid()).tmp"
+            FileManager.default.createFile(atPath: repo + "/" + probe, contents: Data())
+            await step(1.5)
+            check("git tile picks up a new untracked file live", tiles.gitPane?.renderedText.contains(probe) == true)
+            try? FileManager.default.removeItem(atPath: repo + "/" + probe)
+            await step(1.5)
+            check("git tile drops it when deleted", tiles.gitPane?.renderedText.contains(probe) == false)
+
+            // Writes inside gitignored dirs (build output) must not trigger git status.
+            let runs = RepoMonitor.shared.statusRuns
+            let noise = repo + "/.build/selftest-noise-\(getpid())"
+            for i in 0..<20 { FileManager.default.createFile(atPath: noise + "-\(i)", contents: Data()) }
+            await step(1.5)
+            check("build-dir writes don't run git status", RepoMonitor.shared.statusRuns == runs)
+            for i in 0..<20 { try? FileManager.default.removeItem(atPath: noise + "-\(i)") }
+
             tiles.toggleGitTile(nil)
             check("⌘G again removes it", tiles.gitPane == nil && tiles.panes.count == before)
+            check("closing the tile stops its watcher", RepoMonitor.shared.watchedRoots.isEmpty)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
