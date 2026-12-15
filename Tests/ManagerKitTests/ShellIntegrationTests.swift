@@ -29,7 +29,7 @@ final class SessionRuntimeTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: rt.modelFile(for: id), encoding: .utf8), "model=sonnet\n")
         try rt.writeLaunch(LaunchConfig(), for: id)
         XCTAssertEqual(try String(contentsOf: rt.modelFile(for: id), encoding: .utf8), "")
-        rt.removeModel(for: id)
+        rt.removePane(id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: rt.modelFile(for: id).path))
     }
 
@@ -74,6 +74,62 @@ final class ShellIntegrationTests: XCTestCase {
         XCTAssertTrue(env.contains("TERM=xterm-256color")) // invariants still win
     }
 
+    func testClaudeGetsUsageSettingsUnlessUserPassesTheirOwn() throws {
+        let f = try fixture(userZDOTDIR: false, settings: true)
+        defer { f.cleanup() }
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("opus")), for: f.pane)
+        let path = f.rt.claudeSettings.path
+        var (_, out, _) = try runZsh(args: ["-i", "-c", "claude"], env: f.env)
+        XCTAssertTrue(out.contains("ARGS:--model opus --settings \(path)\n"), out)
+        (_, out, _) = try runZsh(args: ["-i", "-c", "claude --settings mine.json"], env: f.env)
+        XCTAssertTrue(out.contains("ARGS:--model opus --settings mine.json\n"), out)
+    }
+
+    func testClaudeSettingsJSON() throws {
+        let json = try XCTUnwrap(ShellIntegration.claudeSettings(statusLineScript: "/rt/statusline.sh"))
+        let obj = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        let sl = obj?["statusLine"] as? [String: String]
+        XCTAssertEqual(sl?["type"], "command")
+        XCTAssertEqual(sl?["command"], "'/rt/statusline.sh'")
+        XCTAssertEqual(obj?.count, 1) // nothing else is overridden
+        XCTAssertNil(ShellIntegration.claudeSettings(statusLineScript: "/a'b"))
+    }
+
+    func testStatusLineScriptSavesJSONAndAlwaysPrints() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("sl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let rt = SessionRuntime(parent: base, pid: 1)
+        try rt.prepare()
+        let pane = UUID()
+        let env = [ShellIntegration.usageFileKey: rt.usageFile(for: pane).path,
+                   ShellIntegration.statusFileKey: rt.statusFile(for: pane).path, "PATH": "/usr/bin:/bin"]
+        let json = #"{"session_id":"s1","cost":{"total_cost_usd":0.5}}"#
+        var out = try runScript(rt.statusLineScript.path, stdin: json, env: env)
+        XCTAssertEqual(out, "Manager") // no status text yet: never empty
+        XCTAssertEqual(try String(contentsOf: rt.usageFile(for: pane), encoding: .utf8), json)
+        try rt.writeStatus("Max · 5h 54%", for: pane)
+        out = try runScript(rt.statusLineScript.path, stdin: json, env: env)
+        XCTAssertEqual(out, "Max · 5h 54%")
+        rt.removePane(pane)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rt.usageFile(for: pane).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rt.statusFile(for: pane).path))
+    }
+
+    private func runScript(_ path: String, stdin: String, env: [String: String]) throws -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.environment = env
+        let input = Pipe(), out = Pipe()
+        p.standardInput = input
+        p.standardOutput = out
+        try p.run()
+        input.fileHandleForWriting.write(Data(stdin.utf8))
+        try input.fileHandleForWriting.close()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     func testAppendPathAppliesAfterSessionLayer() {
         let env = EnvBuilder.build(base: ["PATH": "/usr/bin"], global: [:],
                                    session: ["PATH": "/session/bin:/usr/bin"], appendPath: "/app/bin")
@@ -92,7 +148,7 @@ final class ShellIntegrationTests: XCTestCase {
 
     /// Fake HOME with the user's own startup files, a fake `claude` that prints its args,
     /// and the generated runtime. zsh is started exactly as TermPane would (ZDOTDIR → runtime).
-    private func fixture(userZDOTDIR: Bool) throws -> (env: [String: String], rt: SessionRuntime, pane: UUID, cleanup: () -> Void) {
+    private func fixture(userZDOTDIR: Bool, settings: Bool = false) throws -> (env: [String: String], rt: SessionRuntime, pane: UUID, cleanup: () -> Void) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("zi-\(UUID().uuidString)")
         let home = base.appendingPathComponent("home"), bin = base.appendingPathComponent("bin")
         let dots = userZDOTDIR ? base.appendingPathComponent("dots") : home
@@ -108,7 +164,10 @@ final class ShellIntegrationTests: XCTestCase {
         let pane = UUID()
         var env = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin"]
         let layer = ShellIntegration.environment(userZDOTDIR: userZDOTDIR ? dots.path : nil,
-                                                 zdotdir: rt.zdotdir.path, modelFile: rt.modelFile(for: pane).path)
+                                                 zdotdir: rt.zdotdir.path, modelFile: rt.modelFile(for: pane).path,
+                                                 usageFile: rt.usageFile(for: pane).path,
+                                                 statusFile: rt.statusFile(for: pane).path,
+                                                 settingsFile: settings ? rt.claudeSettings.path : nil)
         for (k, v) in layer { if let v { env[k] = v } }
         return (env, rt, pane, { try? FileManager.default.removeItem(at: base) })
     }

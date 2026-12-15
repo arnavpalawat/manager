@@ -82,7 +82,10 @@ final class ModelCoordinator {
         return ShellIntegration.environment(
             userZDOTDIR: globalEnv["ZDOTDIR"] ?? base["ZDOTDIR"],
             zdotdir: runtime.zdotdir.path,
-            modelFile: runtime.modelFile(for: pane).path)
+            modelFile: runtime.modelFile(for: pane).path,
+            usageFile: runtime.usageFile(for: pane).path,
+            statusFile: runtime.statusFile(for: pane).path,
+            settingsFile: runtime.claudeSettings.path)
     }
 
     func writeLaunchFile(_ config: LaunchConfig, for pane: PaneID) {
@@ -98,7 +101,7 @@ final class ModelCoordinator {
 
     func unregister(_ pane: PaneID) {
         attachments[pane] = nil
-        runtime.removeModel(for: pane)
+        runtime.removePane(pane)
     }
 
     private var liveAttachments: [ModelAttachment] {
