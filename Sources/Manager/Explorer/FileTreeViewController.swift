@@ -4,21 +4,25 @@ import ManagerKit
 /// Reference-typed node so NSOutlineView can track identity across reloads.
 final class FileItem {
     let entry: DirEntry
-    /// nil until the folder is expanded (lazy).
+    /// nil until the folder's listing arrives (lazy).
     var children: [FileItem]?
+    /// Bumped on every expand/collapse; a listing for an older generation is stale.
+    var generation = 0
     init(_ entry: DirEntry) { self.entry = entry }
-
-    func loadChildren() {
-        children = DirectoryLister.list(entry.path).map(FileItem.init)
-    }
 }
 
 /// VS Code–style lazy file tree. Directories are listed only when expanded,
 /// and re-listed on every expand so the tree never goes stale.
+/// Listing (directory read + `git check-ignore`) runs off the main thread;
+/// rows and their ignore dimming arrive together in one reload.
 final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private let outline = NSOutlineView()
     private(set) var rootItems: [FileItem] = []
     private(set) var rootPath: String = NSHomeDirectory()
+    private var rootGeneration = 0
+
+    /// Serial: listings complete in request order and fast clicking can't fan out threads.
+    private let listQueue = DispatchQueue(label: "manager.explorer.list", qos: .userInitiated)
 
     /// Single click on a file.
     var onOpenFile: ((String) -> Void)?
@@ -51,8 +55,45 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
 
     func setRoot(_ path: String) {
         rootPath = path
-        rootItems = DirectoryLister.list(path).map(FileItem.init)
-        outline.reloadData()
+        rootGeneration += 1
+        let generation = rootGeneration
+        list(path, insideIgnored: false) { [weak self] entries in
+            guard let self, generation == self.rootGeneration else { return }
+            self.rootItems = entries.map(FileItem.init)
+            self.outline.reloadData()
+        }
+    }
+
+    /// Fetch children of an expanding folder; dropped if it collapsed (or the root changed) meanwhile.
+    private func loadChildren(of item: FileItem) {
+        item.generation += 1
+        let generation = item.generation
+        list(item.entry.path, insideIgnored: item.entry.isIgnored) { [weak self, weak item] entries in
+            guard let self, let item, generation == item.generation,
+                  self.outline.row(forItem: item) >= 0, self.outline.isItemExpanded(item) else { return }
+            item.children = entries.map(FileItem.init)
+            self.outline.reloadItem(item, reloadChildren: true)
+        }
+    }
+
+    private func list(_ dir: String, insideIgnored: Bool, completion: @escaping ([DirEntry]) -> Void) {
+        listQueue.async {
+            let entries = DirectoryLister.list(dir, insideIgnored: insideIgnored)
+            DispatchQueue.main.async { completion(entries) }
+        }
+    }
+
+    /// For tests/bench: resumes once every listing requested so far has been applied.
+    /// (The serial queue runs this after them; their main-queue hops were enqueued first.)
+    func settled() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            listQueue.async { DispatchQueue.main.async { c.resume() } }
+        }
+    }
+
+    /// For tests: expand or collapse as a click would.
+    func setExpanded(_ item: FileItem, _ expanded: Bool) {
+        expanded ? outline.expandItem(item) : outline.collapseItem(item)
     }
 
     @objc private func clicked() {
@@ -68,7 +109,6 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
         guard let item = item as? FileItem else { return rootItems.count }
-        if item.children == nil { item.loadChildren() }
         return item.children?.count ?? 0
     }
 
@@ -84,13 +124,15 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
     // MARK: Delegate
 
     func outlineViewItemWillExpand(_ notification: Notification) {
-        // Re-list on every expand: cheap, and picks up files created since last time.
-        (notification.userInfo?["NSObject"] as? FileItem)?.loadChildren()
+        // Re-list on every expand: picks up files created since last time.
+        if let item = notification.userInfo?["NSObject"] as? FileItem { loadChildren(of: item) }
     }
 
     func outlineViewItemDidCollapse(_ notification: Notification) {
-        // Drop the subtree so collapsed folders hold no memory.
-        (notification.userInfo?["NSObject"] as? FileItem)?.children = nil
+        // Drop the subtree so collapsed folders hold no memory; invalidate any in-flight listing.
+        guard let item = notification.userInfo?["NSObject"] as? FileItem else { return }
+        item.children = nil
+        item.generation += 1
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {

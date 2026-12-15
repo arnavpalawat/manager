@@ -35,4 +35,26 @@ final class DirectoryListerTests: XCTestCase {
         XCTAssertEqual(ignored, ["node_modules", "debug.log"])
         XCTAssertFalse(entries.contains { $0.name == ".git" })
     }
+
+    func testInsideIgnoredMarksEverythingWithoutGit() {
+        let entries = DirectoryLister.list(root, insideIgnored: true)
+        XCTAssertFalse(entries.isEmpty)
+        XCTAssertTrue(entries.allSatisfy(\.isIgnored))
+    }
+
+    func testGitRepoDetection() {
+        XCTAssertFalse(DirectoryLister.isInsideGitRepo(root + "/src"))
+        _ = ProcessRunner.run(ProcessRunner.gitPath, ["init", "-q"], cwd: root)
+        XCTAssertTrue(DirectoryLister.isInsideGitRepo(root))
+        XCTAssertTrue(DirectoryLister.isInsideGitRepo(root + "/src")) // nested: walks up
+    }
+
+    func testSymlinkedFolderIsBrowsableAndBrokenLinkSkipped() throws {
+        let fm = FileManager.default
+        try fm.createSymbolicLink(atPath: root + "/link-to-src", withDestinationPath: root + "/src")
+        try fm.createSymbolicLink(atPath: root + "/dangling", withDestinationPath: root + "/nope")
+        let byName = Dictionary(uniqueKeysWithValues: DirectoryLister.list(root).map { ($0.name, $0) })
+        XCTAssertEqual(byName["link-to-src"]?.isDirectory, true)
+        XCTAssertNil(byName["dangling"])
+    }
 }

@@ -32,10 +32,15 @@ enum SelfTest {
             check("three shell processes", childCount() == 3)
             check("frames valid after nested split", framesValid(tiles))
 
+            weak let closedPane = tiles.focused.flatMap { tiles.panes[$0] } as? TermPane
+            weak let closedTerminal = closedPane?.terminalView
+            check("captured the pane being closed", closedPane != nil && closedTerminal != nil)
             tiles.closePane(nil)
             await step(0.8)
             check("close → 2 panes", tiles.panes.count == 2)
             check("closed pane's shell is gone", childCount() == 2)
+            check("closed pane is deallocated", closedPane == nil)
+            check("closed terminal view is deallocated", closedTerminal == nil)
             check("focus moved to a live pane", tiles.focused.map { tiles.panes[$0] != nil } ?? false)
 
             // Remaining layout: two panes. Navigation hotkeys.
@@ -57,7 +62,7 @@ enum SelfTest {
             }
 
             await agentTreeChecks(tiles)
-            explorerChecks(main.explorer)
+            await explorerChecks(main.explorer)
 
             let repo = FileManager.default.currentDirectoryPath
             main.setSessionRoot(repo)
@@ -152,14 +157,25 @@ enum SelfTest {
     }
 
     /// Run from the repo root (make selftest): the explorer should list it with gitignore dimming.
-    static func explorerChecks(_ explorerVC: ExplorerViewController) {
+    static func explorerChecks(_ explorerVC: ExplorerViewController) async {
         let explorer = explorerVC.tree
         let repo = FileManager.default.currentDirectoryPath
+        let before = explorer.rootItems.map(\.entry.path)
         explorer.setRoot(repo)
+        check("listing happens off the main thread", explorer.rootItems.map(\.entry.path) == before)
+        await explorer.settled()
         let byName = Dictionary(uniqueKeysWithValues: explorer.rootItems.map { ($0.entry.name, $0.entry) })
         check("explorer lists Sources/", byName["Sources"]?.isDirectory == true)
         check("explorer hides .git", byName[".git"] == nil)
         check("explorer dims gitignored .build", byName[".build"]?.isIgnored == true)
+        if let sources = explorer.rootItems.first(where: { $0.entry.name == "Sources" }) {
+            explorer.setExpanded(sources, true)
+            await explorer.settled()
+            weak let child = sources.children?.first
+            check("expanded folder lists children", child != nil)
+            explorer.setExpanded(sources, false)
+            check("collapsed folder's children are deallocated", child == nil)
+        }
         check("explorer lists folders first",
               explorer.rootItems.prefix { $0.entry.isDirectory }.count
                   == explorer.rootItems.filter(\.entry.isDirectory).count)
