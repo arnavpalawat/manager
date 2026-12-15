@@ -12,11 +12,38 @@ public enum FileLoader {
         case unreadable
     }
 
+    /// One descriptor for both the size check and the read, so a file that grows in
+    /// between can't push us past `maxBytes`. Non-regular files (FIFOs, devices, sockets)
+    /// are refused: reading them could block forever.
     public static func load(_ path: String, maxBytes: Int = maxBytes) -> Content {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = (attrs[.size] as? NSNumber)?.intValue else { return .unreadable }
-        if size > maxBytes { return .tooLarge(bytes: size) }
-        guard let data = FileManager.default.contents(atPath: path) else { return .unreadable }
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return .unreadable }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return .unreadable }
+        if Int(st.st_size) > maxBytes { return .tooLarge(bytes: Int(st.st_size)) }
+
+        // Buffer sized from fstat (+1 byte to notice growth); grows only if the file
+        // grows mid-read, and never past maxBytes + 1.
+        let cap = maxBytes + 1
+        var data = Data(count: min(cap, Int(st.st_size) + 1))
+        var total = 0
+        var ok = true
+        while true {
+            if total == data.count {
+                if data.count >= cap { break }
+                data.count = min(cap, data.count * 2)
+            }
+            let n = data.withUnsafeMutableBytes { read(fd, $0.baseAddress! + total, $0.count - total) }
+            if n > 0 { total += n; continue }
+            if n < 0 && errno == EINTR { continue }
+            ok = n == 0
+            break
+        }
+        guard ok else { return .unreadable }
+        if total > maxBytes { return .tooLarge(bytes: total) }
+        data.count = total
+
         if looksBinary(data) { return .binary }
         if let s = String(data: data, encoding: .utf8) { return .text(s) }
         // Latin-1 decodes any byte sequence, so legacy-encoded text still shows.
