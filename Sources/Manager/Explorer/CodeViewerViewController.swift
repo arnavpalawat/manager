@@ -110,28 +110,73 @@ final class CodeViewerViewController: NSViewController, NSTextViewDelegate, NSMe
         show(message: "Select a file to view it")
     }
 
+    /// Serial: loads finish in click order; at most one decode/tokenize runs at a time.
+    private let loadQueue = DispatchQueue(label: "manager.viewer.load", qos: .userInitiated)
+    /// Bumped per accepted `open`; a loaded result for an older request is dropped.
+    private var generation = 0
+
+    /// Reading, decoding, tokenizing and colouring run off the main thread; the main
+    /// thread only swaps in the finished document. `currentPath`, `document`, the text
+    /// and the header all change together when it lands.
     func open(_ path: String) {
         loadViewIfNeeded()
         // Re-clicking the file being edited keeps the edits rather than reloading over them.
         if path == currentPath, hasUnsavedChanges { return }
         guard confirmLeavingUnsavedChanges() else { return }
-        currentPath = path
-        document = nil
+        // Nothing is pending now (saved or discarded). Freeze the outgoing file until the
+        // new one lands, so no edit can be made that the swap would silently drop.
+        textView.isEditable = false
+        rehighlight?.cancel()
+        generation += 1
+        let request = generation
+        loadQueue.async { [weak self] in
+            let loaded = Self.load(path)
+            DispatchQueue.main.async {
+                guard let self, request == self.generation else { return }
+                self.currentPath = path
+                switch loaded {
+                case .text(let doc, let styled, let columns):
+                    self.document = doc
+                    self.setText(styled, columns: columns)
+                case .message(let text):
+                    self.document = nil
+                    self.show(message: text)
+                }
+                self.updateHeader()
+            }
+        }
+    }
+
+    /// A file ready to display, built on `loadQueue`.
+    private enum Loaded {
+        case text(Document, styled: NSAttributedString, columns: Int)
+        case message(String)
+    }
+
+    /// Pure: touches no view state, so it is safe on any thread.
+    private static func load(_ path: String) -> Loaded {
         // Read the date before the bytes: a write landing in between then shows as a conflict on save.
         let diskDate = FileSaver.modificationDate(path)
         switch FileLoader.load(path) {
         case .text(let s, let encoding):
-            document = Document(savedText: s, encoding: encoding, diskDate: diskDate)
-            setText(s)
-            highlight(path: path)
+            let styled = NSMutableAttributedString(string: s, attributes: textAttrs)
+            colorize(styled, path: path)
+            return .text(Document(savedText: s, encoding: encoding, diskDate: diskDate),
+                         styled: styled, columns: TextMetrics.widestLineColumns(s))
         case .binary:
-            show(message: "Binary file — not shown")
+            return .message("Binary file — not shown")
         case .tooLarge(let bytes):
-            show(message: "File too large to preview (\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))")
+            return .message("File too large to preview (\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))")
         case .unreadable:
-            show(message: "Cannot read file")
+            return .message("Cannot read file")
         }
-        updateHeader()
+    }
+
+    /// For tests/bench: resumes once every `open` requested so far has been displayed.
+    func settled() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            loadQueue.async { DispatchQueue.main.async { c.resume() } }
+        }
     }
 
     // MARK: Saving
@@ -246,11 +291,12 @@ final class CodeViewerViewController: NSViewController, NSTextViewDelegate, NSMe
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    private func setText(_ s: String) {
+    /// `styled` arrives already highlighted from `loadQueue`.
+    private func setText(_ styled: NSAttributedString, columns: Int) {
         rehighlight?.cancel()
         textView.isEditable = true
-        fitWidth(columns: TextMetrics.widestLineColumns(s))
-        textView.textStorage?.setAttributedString(NSAttributedString(string: s, attributes: Self.textAttrs))
+        fitWidth(columns: columns)
+        textView.textStorage?.setAttributedString(styled)
         textView.typingAttributes = Self.textAttrs
         undo.removeAllActions() // undo must never cross into the previous file
         scrollToTop()
@@ -282,19 +328,26 @@ final class CodeViewerViewController: NSViewController, NSTextViewDelegate, NSMe
         VSCode.open(path)
     }
 
-    /// One tokenizer pass, attributes applied in a single editing batch. Attribute-only
-    /// changes to the storage don't register undo, so this never pollutes the undo stack.
+    /// Re-highlight after edits. Attribute-only changes to the storage don't register
+    /// undo, so this never pollutes the undo stack.
     private func highlight(path: String) {
-        guard let lang = SyntaxHighlighter.language(forPath: path), let storage = textView.textStorage else { return }
-        let tokens = SyntaxHighlighter.tokenize(storage.string, lang)
-        storage.beginEditing()
-        storage.addAttribute(.foregroundColor, value: Theme.terminalForeground,
-                             range: NSRange(location: 0, length: storage.length))
+        guard let storage = textView.textStorage else { return }
+        Self.colorize(storage, path: path)
+    }
+
+    /// One tokenizer pass, attributes applied in a single editing batch. Shared by the
+    /// off-main load (a detached string) and post-edit re-highlighting (the view's storage).
+    private static func colorize(_ text: NSMutableAttributedString, path: String) {
+        guard let lang = SyntaxHighlighter.language(forPath: path) else { return }
+        let tokens = SyntaxHighlighter.tokenize(text.string, lang)
+        text.beginEditing()
+        text.addAttribute(.foregroundColor, value: Theme.terminalForeground,
+                          range: NSRange(location: 0, length: text.length))
         for t in tokens {
-            storage.addAttribute(.foregroundColor, value: Theme.syntax(t.kind),
-                                 range: NSRange(location: t.location, length: t.length))
+            text.addAttribute(.foregroundColor, value: Theme.syntax(t.kind),
+                              range: NSRange(location: t.location, length: t.length))
         }
-        storage.endEditing()
+        text.endEditing()
     }
 
     private func show(message: String) {

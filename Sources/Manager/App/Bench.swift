@@ -69,6 +69,8 @@ enum Bench {
             t0 = now()
             main.explorer.viewer.open(file)
             report("viewer_open_2mb.main_ms", (now() - t0) * 1000)
+            await main.explorer.viewer.settled()
+            report("viewer_open_2mb.total_ms", (now() - t0) * 1000)
             await SelfTest.step(1)
             report("viewer_open_2mb.footprint_delta_mb", footprintMB() - m0)
             try? FileManager.default.removeItem(atPath: file)
