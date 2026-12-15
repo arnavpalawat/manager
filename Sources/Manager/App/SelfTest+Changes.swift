@@ -8,6 +8,23 @@ extension SelfTest {
         await busyChecks(tiles)
         await repoMonitorChangeChecks()
         await attributionChecks(tiles)
+        await changesTileChecks(tiles)
+    }
+
+    /// The Changes tile tiles like any other pane and releases its subscription on close.
+    static func changesTileChecks(_ tiles: TilesViewController) async {
+        let before = tiles.panes.count
+        let observers = tiles.vcs.observerCount
+        tiles.newChangesPane(nil)
+        await step(0.3)
+        let pane = tiles.focused.flatMap { tiles.panes[$0] } as? ChangesPane
+        check("changes tile: ⇧⌘G opens it as a focused tile", pane != nil && tiles.panes.count == before + 1)
+        check("changes tile: frames valid", framesValid(tiles))
+        check("changes tile: subscribed to the tracker", tiles.vcs.observerCount == observers + 1)
+        tiles.closePane(nil)
+        await step(0.3)
+        check("changes tile: close removes it and unsubscribes",
+              tiles.panes.count == before && tiles.vcs.observerCount == observers)
     }
 
     /// End-to-end attribution in a scratch repo, driven through a live terminal.
@@ -46,6 +63,21 @@ extension SelfTest {
         try? "ext\n".write(toFile: dir + "/ext.txt", atomically: false, encoding: .utf8)
         check("attribution: write with every terminal idle is external",
               await waitUntil(5) { tracker.attributor?.records["ext.txt"]?.external == true })
+
+        // A Changes view on this tracker lists the write under the terminal's label.
+        let view = ChangesPane(tracker: tracker, label: { tiles.paneLabel($0) },
+                               order: { tiles.tree?.leaves ?? [] }, onFocusPane: { tiles.focus($0) })
+        let group = view.rows.first {
+            if case .group(.terminal(term.paneID), let title, _) = $0.kind { return title.hasPrefix("Terminal ") }
+            return false
+        }
+        check("changes tile: grouped row for the terminal, labelled", group?.children.isEmpty == false)
+        view.setMode(.timeline)
+        check("changes tile: timeline lists the write", view.rows.contains {
+            if case .event(let e) = $0.kind { return e.path == "a.txt" }
+            return false
+        })
+        view.shutdown()
 
         _ = ProcessRunner.run(ProcessRunner.gitPath,
                               ["-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid",

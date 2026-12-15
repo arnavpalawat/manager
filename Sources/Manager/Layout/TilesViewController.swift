@@ -178,6 +178,25 @@ final class TilesViewController: NSViewController {
         }
     }
 
+    /// ⇧⌘G: open a Changes tile (repo changes attributed to terminals) next to the focused pane.
+    @objc func newChangesPane(_ sender: Any?) {
+        let pane = ChangesPane(
+            tracker: vcs,
+            label: { [weak self] in self?.paneLabel($0) },
+            order: { [weak self] in self?.tree?.leaves ?? [] },
+            onFocusPane: { [weak self] in self?.focus($0) })
+        insert(pane, axis: .horizontal, takeFocus: true)
+    }
+
+    /// "Terminal 2 · src": ⌘-number and current directory; nil once the pane is gone.
+    func paneLabel(_ id: PaneID) -> String? {
+        guard let term = panes[id] as? TermPane else { return nil }
+        var s = "Terminal"
+        if let i = tree?.leaves.firstIndex(of: id) { s += " \(i + 1)" }
+        if let cwd = term.cwd { s += " · " + (cwd as NSString).lastPathComponent }
+        return s
+    }
+
     /// ⌥⌘G: pin the git tile to the repo it currently shows (or unpin).
     @objc func togglePinGitTile(_ sender: Any?) {
         guard gitPane != nil else { return }
