@@ -338,3 +338,38 @@ final class TranscriptReaderTests: XCTestCase {
         XCTAssertLessThanOrEqual(TranscriptReader.tail(of: url, maxBytes: 40).count, 1)
     }
 }
+
+final class AgentControlTests: XCTestCase {
+    func testSanitizeStripsControlAndFormatCharsAndNewlines() {
+        let evil = "ok\u{1b}[2J\nrm -rf ~\r\u{7}\u{202e}x\u{200b}y\t z"
+        let s = AgentControl.sanitize(evil)
+        XCTAssertFalse(s.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format })
+        XCTAssertFalse(s.contains("\n") || s.contains("\r") || s.contains("\u{1b}"))
+        XCTAssertEqual(s, "ok[2J rm -rf ~ xy z")
+    }
+
+    func testSanitizeCapsLength() {
+        XCTAssertEqual(AgentControl.sanitize(String(repeating: "a", count: 50), max: 10), "aaaaaaaaaa…")
+    }
+
+    func testStopPromptIsOneSanitizedLineFollowedByEnter() throws {
+        let keys = try XCTUnwrap(AgentControl.keystrokes(for: .stop(agentId: "a6ed1054", agentType: "fork", description: "Map\nadtest\u{1b}]0;x\u{7}")))
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(keys[1], "\r")
+        XCTAssertTrue(keys[0].contains("a6ed1054"))
+        XCTAssertFalse(keys[0].unicodeScalars.contains { $0.properties.generalCategory == .control })
+    }
+
+    func testMessageRequiresTextAndPlainId() {
+        XCTAssertNil(AgentControl.keystrokes(for: .message(agentId: "a1", agentType: nil, text: " \n\t ")))
+        XCTAssertNil(AgentControl.keystrokes(for: .message(agentId: "a1;rm", agentType: nil, text: "hi")))
+        XCTAssertNil(AgentControl.keystrokes(for: .stop(agentId: "", agentType: nil, description: nil)))
+        XCTAssertEqual(AgentControl.keystrokes(for: .message(agentId: "a1", agentType: nil, text: "hi"))?.first,
+                       "Send this message to subagent a1 and tell me its reply: hi")
+    }
+
+    func testInterruptIsEscOnly() {
+        XCTAssertEqual(AgentControl.keystrokes(for: .interrupt), ["\u{1b}"])
+        XCTAssertNotNil(AgentControl.preview(for: .interrupt))
+    }
+}

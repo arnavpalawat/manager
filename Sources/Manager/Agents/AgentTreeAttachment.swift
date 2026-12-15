@@ -7,14 +7,22 @@ final class AgentTreeAttachment: NSObject, NSPopoverDelegate {
     let button = AgentTreeButton()
     private(set) var snapshot: AgentTreeSnapshot?
     private let monitor: AgentTreeMonitor
+    private let files: ClaudeFiles
+    private let shellPid: Int32
     private var popover: NSPopover?
     private(set) weak var panel: AgentTreePanelController?
 
     /// The orchestrator was clicked in the panel: bring its terminal to focus.
     var onFocusOrchestrator: (() -> Void)?
+    /// Writes to this terminal's PTY. Set by TermPane; the self-test replaces it to capture output.
+    var sendToTerminal: ((String) -> Void)?
+
+    enum SendResult: Equatable { case sent, notRunning, invalid }
 
     init(shellPid: Int32, host: NSView) {
-        monitor = AgentTreeMonitor(shellPid: shellPid, files: AgentTreeMonitor.filesForNewTerminals)
+        files = AgentTreeMonitor.filesForNewTerminals
+        self.shellPid = shellPid
+        monitor = AgentTreeMonitor(shellPid: shellPid, files: files)
         super.init()
         button.isHidden = true
         button.target = self
@@ -35,6 +43,30 @@ final class AgentTreeAttachment: NSObject, NSPopoverDelegate {
         monitor.stop()
         popover?.close()
         onFocusOrchestrator = nil
+        sendToTerminal = nil
+    }
+
+    /// Checked synchronously at send time, not from the last poll: if `claude` exited moments ago,
+    /// typed text would reach the shell prompt and run as a command.
+    func orchestratorIsLive() -> Bool {
+        guard let s = snapshot, !s.orchestratorEnded,
+              files.session(pid: s.session.pid)?.sessionId == s.session.sessionId else { return false }
+        return ProcessTree.subtree(of: shellPid).contains(s.session.pid)
+    }
+
+    /// Type an agent control into the orchestrator's terminal.
+    @discardableResult
+    func perform(_ action: AgentControl.Action) -> SendResult {
+        guard let keys = AgentControl.keystrokes(for: action), let send = sendToTerminal else { return .invalid }
+        guard orchestratorIsLive() else { return .notRunning }
+        send(keys[0])
+        // Later chunks (Enter) go separately so Claude Code doesn't treat them as part of a paste.
+        for (i, chunk) in keys.dropFirst().enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i + 1)) { [weak self] in
+                self?.sendToTerminal?(chunk)
+            }
+        }
+        return .sent
     }
 
     var isPanelOpen: Bool { popover?.isShown == true }
@@ -44,6 +76,7 @@ final class AgentTreeAttachment: NSObject, NSPopoverDelegate {
         if let popover, popover.isShown { return popover.close() }
         guard let snapshot else { return }
         let vc = AgentTreePanelController(snapshot: snapshot)
+        vc.perform = { [weak self] action in self?.perform(action) ?? .notRunning }
         vc.onFocusOrchestrator = { [weak self] in
             self?.popover?.close()
             self?.onFocusOrchestrator?()

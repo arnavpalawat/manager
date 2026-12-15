@@ -69,6 +69,7 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
         isRunning = true
         let attachment = AgentTreeAttachment(shellPid: terminalView.process.shellPid, host: self)
         attachment.onFocusOrchestrator = { [weak self] in self.map { $0.onRequestFocus?($0) } }
+        attachment.sendToTerminal = { [weak self] text in self?.terminalView.send(txt: text) }
         agents = attachment
         if let cmd = spec.startupCommand, !cmd.isEmpty {
             terminalView.send(txt: cmd + "\n")

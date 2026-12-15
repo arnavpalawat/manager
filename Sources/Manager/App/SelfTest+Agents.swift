@@ -41,6 +41,38 @@ extension SelfTest {
         check("agent tree: button appears for a session with a subagent", !agents.button.isHidden)
         check("agent tree: one live agent", agents.snapshot?.graph.liveCount == 1)
 
+        // Controls, while the agent is live. Capture PTY writes instead of typing into the real shell.
+        var typed: [String] = []
+        agents.sendToTerminal = { typed.append($0) }
+        agents.open(nil)
+        await step(0.4)
+        if let panel = agents.panel {
+            nodes(in: panel.view).first { $0.id == "s1" }?.onClick?("s1")
+            panel.testStage(stop: true)
+            check("controls: stop is staged, not sent", panel.testConfirmVisible && typed.isEmpty)
+            panel.sendPending(nil)
+            await step(0.4)
+            check("controls: stop types one request line then Enter",
+                  typed.count == 2 && typed[0].hasPrefix("Stop subagent s1") && typed[1] == "\r")
+            typed.removeAll()
+            panel.testStage(stop: false, message: "  ")
+            panel.sendPending(nil)
+            check("controls: empty message is refused", typed.isEmpty && panel.testStatus.contains("message"))
+            panel.testStage(stop: false, message: "wrap up\nnow")
+            panel.sendPending(nil)
+            await step(0.4)
+            check("controls: message is sent as a single line", typed.first?.contains("wrap up now") == true && typed.count == 2)
+            typed.removeAll()
+            panel.testStage(stop: false)
+            panel.sendPending(nil)
+            check("controls: interrupt sends Esc", typed == ["\u{1b}"])
+            typed.removeAll()
+        } else {
+            check("controls: panel opened", false)
+        }
+        agents.panel.map { _ in agents.open(nil) } // toggle closed
+        check("controls: panel closes", await waitUntil(2) { !agents.isPanelOpen })
+
         let note = #"{"type":"user","timestamp":"2026-01-01T00:01:00.000Z","message":{"content":"<task-notification><tool-use-id>tuS</tool-use-id><status>completed</status><summary>done</summary></task-notification>"}}"#
         append(line(note), to: transcript)
         await step(2.5)
@@ -78,6 +110,8 @@ extension SelfTest {
         await step(2.5)
         check("agent tree: orchestrator exit marks the tree ended", agents.snapshot?.orchestratorEnded == true)
         check("agent tree: ended tree still shown", !agents.button.isHidden)
+        check("controls: nothing is sent once the orchestrator has exited",
+              agents.perform(.interrupt) == .notRunning && typed.isEmpty)
 
         tiles.closePane(nil)
         await step(0.5)

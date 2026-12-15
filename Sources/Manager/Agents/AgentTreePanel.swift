@@ -6,6 +6,8 @@ import ManagerKit
 final class AgentTreePanelController: NSViewController {
     /// Clicking the orchestrator (node or breadcrumb) focuses the terminal it runs in.
     var onFocusOrchestrator: (() -> Void)?
+    /// Sends a control to the orchestrator's terminal (after the user confirmed it here).
+    var perform: ((AgentControl.Action) -> AgentTreeAttachment.SendResult)?
 
     private var snapshot: AgentTreeSnapshot
     private var includeClosed = false
@@ -21,6 +23,19 @@ final class AgentTreePanelController: NSViewController {
     private let detail = NSTextView()
     private let detailScroll = NSScrollView()
     private let modeButton = NSButton(title: "Show transcript", target: nil, action: nil)
+
+    // Controls: each action is staged in the confirm bar and only sent on "Send".
+    private enum Pending { case interrupt, stop, message }
+    private var pending: Pending?
+    private let interruptButton = NSButton(title: "Interrupt orchestrator", target: nil, action: nil)
+    private let stopButton = NSButton(title: "Stop agent", target: nil, action: nil)
+    private let messageButton = NSButton(title: "Message agent…", target: nil, action: nil)
+    private let confirmLabel = NSTextField(wrappingLabelWithString: "")
+    private let messageField = NSTextField()
+    private let sendButton = NSButton(title: "Send", target: nil, action: nil)
+    private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var confirmBar: NSStackView!
 
     init(snapshot: AgentTreeSnapshot) {
         self.snapshot = snapshot
@@ -65,18 +80,44 @@ final class AgentTreePanelController: NSViewController {
         let separator = NSBox()
         separator.boxType = .separator
 
-        let root = NSStackView(views: [header, treeScroll, separator, footer, detailScroll])
+        for (b, sel) in [(interruptButton, #selector(stageInterrupt(_:))), (stopButton, #selector(stageStop(_:))),
+                         (messageButton, #selector(stageMessage(_:))), (sendButton, #selector(sendPending(_:))),
+                         (cancelButton, #selector(cancelPending(_:)))] {
+            b.target = self
+            b.action = sel
+            b.controlSize = .small
+        }
+        sendButton.keyEquivalent = "\r"
+        messageField.placeholderString = "Message for the agent"
+        messageField.controlSize = .small
+        confirmLabel.font = .systemFont(ofSize: 11)
+        confirmLabel.textColor = .secondaryLabelColor
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+        let controls = NSStackView(views: [interruptButton, stopButton, messageButton, NSView(), statusLabel])
+        controls.orientation = .horizontal
+        let confirmButtons = NSStackView(views: [messageField, NSView(), cancelButton, sendButton])
+        confirmButtons.orientation = .horizontal
+        confirmBar = NSStackView(views: [confirmLabel, confirmButtons])
+        confirmBar.orientation = .vertical
+        confirmBar.alignment = .leading
+        confirmBar.isHidden = true
+        messageField.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
+        confirmButtons.widthAnchor.constraint(equalTo: confirmBar.widthAnchor).isActive = true
+        confirmLabel.widthAnchor.constraint(equalTo: confirmBar.widthAnchor).isActive = true
+
+        let root = NSStackView(views: [header, treeScroll, separator, footer, detailScroll, controls, confirmBar])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 8
         root.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        for v in [header, treeScroll, separator, footer, detailScroll] {
+        for v in [header, treeScroll, separator, footer, detailScroll, controls, confirmBar!] {
             v.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -20).isActive = true
         }
         treeScroll.heightAnchor.constraint(equalToConstant: 250).isActive = true
         detailScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
         view = root
-        preferredContentSize = NSSize(width: 680, height: 560)
+        preferredContentSize = NSSize(width: 680, height: 620)
         render(animated: false)
         showDetail()
     }
@@ -106,9 +147,94 @@ final class AgentTreePanelController: NSViewController {
         if id == AgentGraph.rootID { onFocusOrchestrator?(); return }
         selected = id
         showingTranscript = false
+        cancelPending(nil)
         render(animated: false)
         showDetail()
     }
+
+    // MARK: Controls
+
+    private var selectedLiveAgent: AgentNode? {
+        guard !snapshot.orchestratorEnded, let id = selected, let n = snapshot.graph.nodes[id], n.isLive else { return nil }
+        return n
+    }
+
+    private func updateControls() {
+        interruptButton.isEnabled = !snapshot.orchestratorEnded
+        stopButton.isEnabled = selectedLiveAgent != nil
+        messageButton.isEnabled = selectedLiveAgent != nil
+        // A staged stop/message whose agent has since ended (or orchestrator exited) is dropped.
+        if let pending, pending != .interrupt ? selectedLiveAgent == nil : snapshot.orchestratorEnded {
+            cancelPending(nil)
+            statusLabel.stringValue = "No longer running — nothing sent."
+        }
+    }
+
+    @objc private func stageInterrupt(_ sender: Any?) { stage(.interrupt) }
+    @objc private func stageStop(_ sender: Any?) { stage(.stop) }
+    @objc private func stageMessage(_ sender: Any?) { stage(.message) }
+
+    private func stage(_ p: Pending) {
+        pending = p
+        statusLabel.stringValue = ""
+        messageField.isHidden = p != .message
+        messageField.stringValue = ""
+        switch p {
+        case .interrupt:
+            confirmLabel.stringValue = AgentControl.preview(for: .interrupt) ?? ""
+        case .stop:
+            confirmLabel.stringValue = currentAction().flatMap { AgentControl.preview(for: $0) } ?? ""
+        case .message:
+            let who = selectedLiveAgent.map(Self.label) ?? "agent"
+            confirmLabel.stringValue = "Type into the orchestrator a request to forward your message to \(who). The orchestrator decides how to deliver it."
+        }
+        confirmBar.isHidden = false
+        if p == .message { view.window?.makeFirstResponder(messageField) }
+    }
+
+    private func currentAction() -> AgentControl.Action? {
+        switch pending {
+        case .interrupt?: return .interrupt
+        case .stop?:
+            guard let n = selectedLiveAgent else { return nil }
+            return .stop(agentId: n.id, agentType: n.agentType, description: n.description)
+        case .message?:
+            guard let n = selectedLiveAgent else { return nil }
+            return .message(agentId: n.id, agentType: n.agentType, text: messageField.stringValue)
+        case nil: return nil
+        }
+    }
+
+    @objc func sendPending(_ sender: Any?) {
+        guard let action = currentAction() else { return cancelPending(nil) }
+        switch perform?(action) ?? .notRunning {
+        case .sent:
+            statusLabel.stringValue = "Sent to the orchestrator."
+            cancelPending(nil, keepStatus: true)
+        case .notRunning:
+            statusLabel.stringValue = "Orchestrator isn't running — nothing sent."
+            cancelPending(nil, keepStatus: true)
+        case .invalid:
+            statusLabel.stringValue = pending == .message ? "Type a message first." : "Can't send that."
+        }
+    }
+
+    @objc private func cancelPending(_ sender: Any?) { cancelPending(sender, keepStatus: false) }
+
+    private func cancelPending(_ sender: Any?, keepStatus: Bool) {
+        pending = nil
+        confirmBar?.isHidden = true
+        messageField.stringValue = ""
+        if !keepStatus { statusLabel.stringValue = "" }
+    }
+
+    // MARK: Test hooks (self-test drives the confirm flow without synthesising clicks)
+
+    func testStage(stop: Bool, message: String? = nil) {
+        if let message { stage(.message); messageField.stringValue = message } else { stage(stop ? .stop : .interrupt) }
+    }
+    var testStatus: String { statusLabel.stringValue }
+    var testConfirmVisible: Bool { !confirmBar.isHidden }
 
     // MARK: Rendering
 
@@ -119,6 +245,7 @@ final class AgentTreePanelController: NSViewController {
         var state = "\(g.liveCount) running · \(g.closedCount) closed"
         if snapshot.orchestratorEnded { state = "ended · " + state }
         titleLabel.stringValue = "\(name) — \(state)"
+        updateControls()
         canvas.render(view: g.view(includeClosed: includeClosed), graph: g,
                       rootSubtitle: snapshot.orchestratorEnded ? "exited" : (s.status ?? "running"),
                       selected: selected, animated: animated)
