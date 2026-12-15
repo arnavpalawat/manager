@@ -62,6 +62,7 @@ enum SelfTest {
             }
 
             await agentTreeChecks(tiles)
+            await modelChecks(tiles)
             await explorerChecks(main.explorer)
 
             let repo = FileManager.default.currentDirectoryPath

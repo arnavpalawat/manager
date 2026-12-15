@@ -8,6 +8,8 @@ final class TermStatusBar: NSView {
 
     private let left = NSTextField(labelWithString: "")
     private let right = NSTextField(labelWithString: "")
+    private var rightTrailing: NSLayoutConstraint!
+    private(set) var accessory: NSView?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -22,12 +24,28 @@ final class TermStatusBar: NSView {
         }
         left.lineBreakMode = .byTruncatingHead
         right.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        rightTrailing = right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
         NSLayoutConstraint.activate([
             left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             left.centerYAnchor.constraint(equalTo: centerYAnchor),
             right.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 8),
-            right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            rightTrailing,
             right.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    /// A control pinned to the far right, after the git badge (e.g. the model dropdown).
+    func setAccessory(_ view: NSView) {
+        guard accessory == nil else { return }
+        accessory = view
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(view)
+        rightTrailing.isActive = false
+        NSLayoutConstraint.activate([
+            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            view.centerYAnchor.constraint(equalTo: centerYAnchor),
+            right.trailingAnchor.constraint(equalTo: view.leadingAnchor, constant: -8),
         ])
     }
 

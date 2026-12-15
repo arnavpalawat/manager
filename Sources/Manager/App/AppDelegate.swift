@@ -3,8 +3,11 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var mainSplit: MainSplitViewController!
+    private var toolbar: MainToolbar!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Before any terminal spawns: they need the shell integration it writes.
+        ModelCoordinator.shared.prepare()
         mainSplit = MainSplitViewController()
         NSApp.mainMenu = MainMenu.build(main: mainSplit)
         window = NSWindow(
@@ -16,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.title = "Manager"
         window.delegate = self
         window.appearance = NSAppearance(named: .darkAqua)
+        toolbar = MainToolbar()
+        window.toolbar = toolbar.toolbar
+        window.toolbarStyle = .unified
         window.contentViewController = mainSplit
         window.setFrameAutosaveName("ManagerMainWindow")
         if !window.setFrameUsingName("ManagerMainWindow") { window.center() }
@@ -39,5 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         mainSplit.tiles.shutdown()
+        ModelCoordinator.shared.teardown()
     }
 }

@@ -34,6 +34,21 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     private(set) var agents: AgentTreeAttachment?
     /// The agent-tree panel asked for this terminal to be focused (its orchestrator was clicked).
     var onRequestFocus: ((TermPane) -> Void)?
+    /// Claude model dropdown and queued live switches (created once the shell starts).
+    private(set) var model: ModelAttachment?
+
+    /// The user's login shell.
+    static var loginShell: String { ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh" }
+
+    /// Write `chunks` to a PTY as separate writes, 0.15s apart, so Claude Code's paste
+    /// detection doesn't swallow a trailing Enter as a newline inside the prompt.
+    static func sendChunks(_ chunks: [String], send: @escaping (String) -> Void) {
+        guard let first = chunks.first else { return }
+        send(first)
+        for (i, chunk) in chunks.dropFirst().enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i + 1)) { send(chunk) }
+        }
+    }
 
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
@@ -82,7 +97,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     /// Spawn the login shell. Safe to call once.
     func start(environment: [String]) {
         guard !isRunning else { return }
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let shell = TermPane.loginShell
         let shellName = (shell as NSString).lastPathComponent
         // Leading "-" in argv[0] makes it a login shell, so PATH etc. come from the user's profile.
         terminalView.startProcess(
@@ -97,6 +112,10 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         attachment.onFocusOrchestrator = { [weak self] in self.map { $0.onRequestFocus?($0) } }
         attachment.sendToTerminal = { [weak self] text in self?.terminalView.send(txt: text) }
         agents = attachment
+        let model = ModelAttachment(pane: self)
+        model.sendToTerminal = { [weak self] text in self?.terminalView.send(txt: text) }
+        statusBar.setAccessory(model.view)
+        self.model = model
         ActivityPoller.shared.register(self)
         updateCwd(spec.cwd)
         if let cmd = spec.startupCommand, !cmd.isEmpty {
@@ -107,6 +126,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     /// Kill the shell (SIGHUP to the process group via SwiftTerm).
     func shutdown() {
         agents?.stop()
+        model?.stop()
         ActivityPoller.shared.unregister(self)
         setRepo(nil)
         guard isRunning else { return }
@@ -250,6 +270,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         isRunning = false
         self.exitCode = exitCode
         ActivityPoller.shared.unregister(self)
+        model?.stop()
         let code = exitCode.map(String.init) ?? "signal"
         terminalView.feed(text: "\r\n\u{1b}[2m[process exited: \(code)]\u{1b}[0m\r\n")
         onExit?(self, exitCode)
