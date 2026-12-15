@@ -18,6 +18,23 @@ enum Theme {
     static let divider = hex(0x3c3c3c)
     static let focusAccent = hex(0x007acc, alpha: 0.9)
 
+    // Git decoration colours (VS Code).
+    static let gitAdded = hex(0x81b88b)
+    static let gitModified = hex(0xe2c08d)
+    static let gitDeleted = hex(0xc74e39)
+    static let gitUntracked = hex(0x73c991)
+    static let gitConflict = hex(0xe4676b)
+
+    static func gitColor(_ code: Character) -> NSColor {
+        switch code {
+        case "A": return gitAdded
+        case "D": return gitDeleted
+        case "?": return gitUntracked
+        case "U": return gitConflict
+        default: return gitModified
+        }
+    }
+
     // Dark+ syntax colours.
     private static let syntaxComment = hex(0x6a9955)
     private static let syntaxString = hex(0xce9178)

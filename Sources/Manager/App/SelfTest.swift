@@ -62,6 +62,19 @@ enum SelfTest {
             check("new terminal starts in session root", tiles.sessionRoot == repo
                   && (tiles.panes[tiles.focused!] as? TermPane)?.spec.cwd == repo)
             check("explorer re-rooted to session root", main.explorer.tree.rootPath == repo)
+
+            // Git tile
+            let before = tiles.panes.count
+            let focusBefore = tiles.focused
+            tiles.toggleGitTile(nil)
+            await step(1.0)
+            let branch = GitRepo.status(repo)?.branch ?? "?"
+            check("⌘G adds a git tile", tiles.panes.count == before + 1 && tiles.gitPane != nil)
+            check("⌘G keeps focus in the terminal", tiles.focused == focusBefore)
+            check("git tile shows current branch '\(branch)'", tiles.gitPane?.renderedText.contains("⎇ " + branch) == true)
+            check("git tile shows recent commits", tiles.gitPane?.renderedText.contains("RECENT COMMITS") == true)
+            tiles.toggleGitTile(nil)
+            check("⌘G again removes it", tiles.gitPane == nil && tiles.panes.count == before)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")

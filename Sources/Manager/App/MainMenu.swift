@@ -66,6 +66,7 @@ enum MainMenu {
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(item("Toggle Explorer", #selector(MainSplitViewController.toggleExplorer(_:)), "b", [.command], mainSplit))
         viewMenu.addItem(item("Go to File…", #selector(ExplorerViewController.showQuickOpen(_:)), "p", [.command], mainSplit.explorer))
+        viewMenu.addItem(item("Toggle Git Tile", #selector(TilesViewController.toggleGitTile(_:)), "g", [.command], tiles))
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 

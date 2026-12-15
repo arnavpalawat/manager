@@ -106,12 +106,35 @@ final class TilesViewController: NSViewController {
     }
 
     private func split(_ axis: SplitAxis) {
-        guard let tree, let target = focused else { return openFirstTerminal() }
+        guard tree != nil, focused != nil else { return openFirstTerminal() }
         let pane = makeTerminal(cwd: sessionRoot)
-        panes[pane.paneID] = pane
-        self.tree = tree.splitting(target, axis: axis, newPane: pane.paneID)
-        focus(pane.paneID)
+        insert(pane, axis: axis, takeFocus: true)
         start(pane)
+    }
+
+    /// Place `pane` next to the focused pane (or as the only pane).
+    private func insert(_ pane: TilePane, axis: SplitAxis, takeFocus: Bool) {
+        panes[pane.paneID] = pane
+        if let tree, let target = focused {
+            self.tree = tree.splitting(target, axis: axis, newPane: pane.paneID)
+        } else {
+            tree = .leaf(pane.paneID)
+            focused = pane.paneID
+        }
+        if takeFocus { focus(pane.paneID) } else { apply() }
+    }
+
+    // MARK: Git tile
+
+    var gitPane: GitPane? { panes.values.lazy.compactMap { $0 as? GitPane }.first }
+
+    /// ⌘G: show the git tile next to the focused pane, or close it if it's open.
+    /// Focus stays in the terminal so typing isn't interrupted.
+    @objc func toggleGitTile(_ sender: Any?) {
+        if let g = gitPane { return close(g.paneID) }
+        let pane = GitPane()
+        insert(pane, axis: .horizontal, takeFocus: false)
+        pane.setRepo(GitRepo.root(for: sessionRoot))
     }
 
     func close(_ id: PaneID) {
