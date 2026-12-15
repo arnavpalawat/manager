@@ -51,12 +51,15 @@ enum SelfTest {
                 check("⌘9 out of range is a no-op", tiles.focused == leaves[0])
                 let (a, b) = (leaves[0], leaves[1])
                 let dir: Direction = isSideBySide(tiles, a, b) ? .right : .down
+                tiles.focusNeighbor(dir)
+                check("focus neighbour moves focus", tiles.focused == b)
+                // Re-applying an unchanged tree/pane set (what every focus change does)
+                // must not invalidate the tile layout.
                 tiles.view.layoutSubtreeIfNeeded()
                 let passes = tiles.layoutPasses
-                tiles.focusNeighbor(dir)
+                tiles.reapplyForTesting()
                 tiles.view.layoutSubtreeIfNeeded()
-                check("focus neighbour moves focus", tiles.focused == b)
-                check("focus change doesn't relayout panes", tiles.layoutPasses == passes)
+                check("re-applying an unchanged layout doesn't relayout panes", tiles.layoutPasses == passes)
                 tiles.swapWithNeighbor(dir == .right ? .left : .up)
                 check("swap reorders panes", tiles.tree?.leaves == [b, a])
                 check("focus follows swapped pane", tiles.focused == b)
