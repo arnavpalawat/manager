@@ -139,6 +139,8 @@ enum SelfTest {
                 try? FileManager.default.removeItem(atPath: other)
                 await summaryChecks(term)
                 await dashboardChecks(tiles, failing: term)
+                await configChecks(tiles)
+                await notifyChecks(tiles, term: term)
             } else {
                 check("focused pane is a terminal", false)
             }
@@ -161,6 +163,7 @@ enum SelfTest {
             // After the idle check: these produce terminal output.
             await changesChecks(tiles)
             await step(0.3)
+            await workspaceChecks(main)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
             fflush(stdout)

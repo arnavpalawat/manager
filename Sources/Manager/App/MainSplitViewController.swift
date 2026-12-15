@@ -45,16 +45,28 @@ final class MainSplitViewController: NSSplitViewController {
 
     /// ⌘O: choose the session folder. The explorer re-roots there and new terminals start there;
     /// existing terminals keep running where they are.
+    /// ⌘O. With workspaces installed this switches workspace (saving the current layout);
+    /// otherwise it just re-roots the explorer and new terminals.
     @objc func openFolder(_ sender: Any?) {
+        chooseFolder { [weak self] path in
+            guard let self, let path else { return }
+            if let open = self.onFolderChosen { open(path) } else { self.setSessionRoot(path) }
+        }
+    }
+
+    /// Set by the workspace controller.
+    var onFolderChosen: ((String) -> Void)?
+
+    /// Folder picker as a sheet; nil when cancelled.
+    func chooseFolder(_ completion: @escaping (String?) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
-        guard let window = view.window else { return }
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.setSessionRoot(url.path)
+        guard let window = view.window else { return completion(nil) }
+        panel.beginSheetModal(for: window) { response in
+            completion(response == .OK ? panel.url?.path : nil)
         }
     }
 

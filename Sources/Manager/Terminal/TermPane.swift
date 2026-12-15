@@ -130,7 +130,9 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         }
     }
 
-    /// Kill the shell (SIGHUP to the process group via SwiftTerm).
+    /// End the shell like closing a terminal window does: SIGHUP, which interactive shells
+    /// honour (and forward to their jobs). SwiftTerm's terminate() only sends SIGTERM, which
+    /// zsh ignores, so before this the shell died only once the pane deallocated.
     func shutdown() {
         agents?.stop()
         model?.stop()
@@ -138,7 +140,9 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         setRepo(nil)
         guard isRunning else { return }
         busy.detach() // before the PTY fd is closed
+        let pid = shellPID
         terminalView.terminate()
+        if pid > 0 { kill(pid, SIGHUP) }
         isRunning = false
     }
 
@@ -167,7 +171,10 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
 
     /// What this terminal is doing (rule-based, free, local).
     private(set) var status = TermStatus(state: .idle, headline: "idle")
-    /// Called on main whenever `status` or the git badge changes (dashboard, notifications).
+    /// Called on main when the summary itself changes: (pane, previous status, duration of a
+    /// job that just finished). Notifications use this; it never fires for git-badge updates.
+    var onSummaryChange: ((TermPane, TermStatus, TimeInterval?) -> Void)?
+    /// Called on main whenever `status` or the git badge changes (dashboard).
     var onStatusChange: ((TermPane) -> Void)?
     private var lastAnalyzedOutput: CFAbsoluteTime = 0
     private var lastAnalysis: CFAbsoluteTime = 0
@@ -175,19 +182,49 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     private var statusJob: pid_t?
 
     /// Lines of the screen tail, with soft-wrapped rows rejoined, trailing blanks trimmed.
-    func screenTail(maxLines: Int = 60) -> (lines: [String], fullScreen: Bool) {
+    /// - Parameter fromRow: only rows at or below this scroll-invariant row (a job's own output).
+    ///   Ignored for full-screen apps, whose alternate screen has its own coordinates.
+    func screenTail(maxLines: Int = 60, fromRow: Int? = nil) -> (lines: [String], fullScreen: Bool) {
         guard let snap = terminalView.terminalContentSnapshot(region: .history(maximumScrollbackRows: 40))
         else { return ([], false) }
+        let first = snap.bufferKind == .alt ? Int.min : (fromRow ?? Int.min)
         var lines: [String] = []
-        for row in snap.rows where row.absoluteRow <= snap.cursorRow {
+        for row in snap.rows where row.absoluteRow <= snap.cursorRow && row.absoluteRow >= first {
             if row.isWrapped, !lines.isEmpty { lines[lines.count - 1] += row.text } else { lines.append(row.text) }
         }
         while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
         return (Array(lines.suffix(maxLines)), snap.bufferKind == .alt)
     }
 
+    /// Cursor row (scroll-invariant) without copying any cells.
+    private func cursorRow() -> Int? {
+        terminalView.terminalContentSnapshot(region: .rows(0..<0))?.cursorRow
+    }
+
+    /// Where the shell's prompt was last seen: the next job's output starts on this row.
+    private var promptRow: Int?
+    /// First row of the current (or just finished) job's output.
+    private var jobStartRow: Int?
+    /// False when one job replaced another without the prompt being seen in between
+    /// (typeahead), which makes `promptRow` stale.
+    private var sawPromptSinceJob = false
+
+    /// Row where the job's command line was typed: the last line at or above the cursor
+    /// containing it. Nil when it can't be found (alias, function, scrolled away).
+    private func startRow(ofCommand argv: [String]) -> Int? {
+        let needle = ProcArgs.display(argv, maxLength: 400)
+        guard !needle.isEmpty,
+              let snap = terminalView.terminalContentSnapshot(region: .history(maximumScrollbackRows: 40))
+        else { return nil }
+        let floor = sawPromptSinceJob ? (promptRow ?? Int.min) : Int.min
+        return snap.rows.reversed().first {
+            $0.absoluteRow <= snap.cursorRow && $0.absoluteRow >= floor && $0.text.contains(needle)
+        }?.absoluteRow
+    }
+
     private func analyze() {
-        let tail = screenTail()
+        // Judge a job only by its own output, not older commands still on screen.
+        let tail = screenTail(fromRow: (foreground != nil || lastFinished != nil) ? jobStartRow : nil)
         // A finished job only frames the summary until the user does something else at the prompt.
         let finished = foreground == nil ? lastFinished.flatMap { f in
             activity.last - f.ended.timeIntervalSinceReferenceDate < 2 ? f : nil
@@ -202,7 +239,9 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         let next = RuleEngine.evaluate(ctx)
         statusJob = foreground?.pgid
         guard next != status else { return }
+        let previous = status
         status = next
+        onSummaryChange?(self, previous, finished?.duration)
         statusBar.setSummary(next)
         onStatusChange?(self)
     }
@@ -213,6 +252,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         let pgid: pid_t
         let command: String
         let started: Date
+        /// Full argv, for re-creating the command (templates).
+        var argv: [String] = []
     }
 
     /// The job owning the terminal right now; nil = the shell prompt.
@@ -227,6 +268,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         // Shared probe: the same sample also updates the busy windows used for attribution.
         guard let pg = busy.probe() else { return false }
         if pg == shellPID {
+            promptRow = cursorRow()
+            sawPromptSinceJob = true
             guard let job = foreground else { return false }
             // The shell redraws its prompt the moment the job exits, so the last output
             // timestamp is a precise end time (the poll itself may be up to ~1s late).
@@ -239,7 +282,12 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         guard foreground?.pgid != pg else { return false }
         var argv = Introspect.argv(of: pg)
         if argv.isEmpty, let name = Introspect.name(of: pg) { argv = [name] }
-        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Introspect.startTime(of: pg) ?? Date())
+        jobStartRow = startRow(ofCommand: argv)
+            ?? (sawPromptSinceJob ? promptRow : nil)
+            ?? cursorRow()
+        sawPromptSinceJob = false
+        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Introspect.startTime(of: pg) ?? Date(),
+                         argv: argv)
         return true
     }
 

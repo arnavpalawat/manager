@@ -24,6 +24,25 @@ public enum ProcArgs {
         return args
     }
 
+    /// Re-runnable command for templates: same interpreter trimming as `display`
+    /// (`node …/bin/npm run dev` → `npm run dev`), untruncated, shell-quoted where needed.
+    public static func shellCommand(_ argv: [String]) -> String {
+        guard !argv.isEmpty else { return "" }
+        var parts = [(argv[0] as NSString).lastPathComponent] + argv.dropFirst()
+        let interpreters: Set<String> = ["node", "python", "python3", "ruby", "bun", "deno"]
+        // Only trim when the script looks like an installed command (…/bin/x), not `node server.js`.
+        if interpreters.contains(parts[0]), parts.count > 1, parts[1].contains("/bin/") {
+            parts = [(parts[1] as NSString).lastPathComponent] + parts.dropFirst(2)
+        }
+        return parts.map(quote).joined(separator: " ")
+    }
+
+    static func quote(_ s: String) -> String {
+        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./:=@%+,"))
+        if !s.isEmpty && s.unicodeScalars.allSatisfy(safe.contains) { return s }
+        return "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
     /// Human-friendly command line: argv[0] basename, interpreter noise trimmed, capped length.
     /// `node /x/node_modules/.bin/vite --port 3000` → `vite --port 3000`.
     public static func display(_ argv: [String], maxLength: Int = 80) -> String {
