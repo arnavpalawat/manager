@@ -139,8 +139,15 @@ enum SelfTest {
             check("only repos terminals are in stay watched", RepoMonitor.shared.watchedRoots == termRepos)
 
             // Idle: once output stops, the poller must switch itself off (no wakeups).
-            await step(11.5)
-            check("activity poller suspends when idle", ActivityPoller.shared.isSuspended)
+            // Shells may print late (async prompts), so wait for suspension and then check it
+            // happened within the activity window (+ tick and leeway slack) of the last output.
+            let terms = tiles.panes.values.compactMap { $0 as? TermPane }
+            let deadline = Date().addingTimeInterval(25)
+            while !ActivityPoller.shared.isSuspended && Date() < deadline { await step(0.25) }
+            let quietFor = CFAbsoluteTimeGetCurrent() - (terms.map(\.activity.last).max() ?? 0)
+            let window = ActivityPoller.shared.activeWindow
+            check(String(format: "activity poller suspends when idle (%.1fs after last output)", quietFor),
+                  ActivityPoller.shared.isSuspended && quietFor < window + 2.5)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
