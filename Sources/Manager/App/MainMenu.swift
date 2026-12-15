@@ -29,6 +29,29 @@ enum MainMenu {
         paneMenu.addItem(item("Split Down", #selector(TilesViewController.splitDown(_:)), "d", [.command, .shift], tiles))
         paneMenu.addItem(.separator())
         paneMenu.addItem(item("Close Pane", #selector(TilesViewController.closePane(_:)), "w", [.command], tiles))
+        paneMenu.addItem(.separator())
+        let arrows: [(String, Int)] = [
+            (String(UnicodeScalar(NSLeftArrowFunctionKey)!), 0), (String(UnicodeScalar(NSRightArrowFunctionKey)!), 1),
+            (String(UnicodeScalar(NSUpArrowFunctionKey)!), 2), (String(UnicodeScalar(NSDownArrowFunctionKey)!), 3),
+        ]
+        let names = ["Left", "Right", "Up", "Down"]
+        for (key, tag) in arrows {
+            let i = item("Focus \(names[tag])", #selector(TilesViewController.focusNeighborAction(_:)), key, [.command, .option], tiles)
+            i.tag = tag
+            paneMenu.addItem(i)
+        }
+        paneMenu.addItem(.separator())
+        for (key, tag) in arrows {
+            let i = item("Move \(names[tag])", #selector(TilesViewController.swapWithNeighborAction(_:)), key, [.command, .shift], tiles)
+            i.tag = tag
+            paneMenu.addItem(i)
+        }
+        paneMenu.addItem(.separator())
+        for n in 1...9 {
+            let i = item("Focus Pane \(n)", #selector(TilesViewController.focusPaneNumber(_:)), "\(n)", [.command], tiles)
+            i.tag = n
+            paneMenu.addItem(i)
+        }
         paneItem.submenu = paneMenu
         main.addItem(paneItem)
 

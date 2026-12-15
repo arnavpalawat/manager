@@ -68,6 +68,43 @@ final class TilesViewController: NSViewController {
         if let focused { close(focused) }
     }
 
+    /// Menu item tags encode the direction: 0 left, 1 right, 2 up, 3 down.
+    static func direction(tag: Int) -> Direction {
+        [Direction.left, .right, .up, .down][max(0, min(3, tag))]
+    }
+
+    @objc func focusNeighborAction(_ sender: Any?) {
+        guard let tag = (sender as? NSMenuItem)?.tag else { return }
+        focusNeighbor(Self.direction(tag: tag))
+    }
+
+    @objc func swapWithNeighborAction(_ sender: Any?) {
+        guard let tag = (sender as? NSMenuItem)?.tag else { return }
+        swapWithNeighbor(Self.direction(tag: tag))
+    }
+
+    /// ⌘1–9: tag is the 1-based pane number in reading order.
+    @objc func focusPaneNumber(_ sender: Any?) {
+        guard let n = (sender as? NSMenuItem)?.tag else { return }
+        focusPane(number: n)
+    }
+
+    func focusNeighbor(_ dir: Direction) {
+        guard let tree, let id = focused, let next = tree.neighbor(of: id, dir) else { return }
+        focus(next)
+    }
+
+    func swapWithNeighbor(_ dir: Direction) {
+        guard let tree, let id = focused, let other = tree.neighbor(of: id, dir) else { return }
+        self.tree = tree.swapping(id, other)
+        focus(id) // focus follows the moved pane
+    }
+
+    func focusPane(number n: Int) {
+        guard let leaves = tree?.leaves, n >= 1, n <= leaves.count else { return }
+        focus(leaves[n - 1])
+    }
+
     private func split(_ axis: SplitAxis) {
         guard let tree, let target = focused else { return openFirstTerminal() }
         let pane = makeTerminal(cwd: sessionRoot)

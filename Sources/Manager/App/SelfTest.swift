@@ -34,6 +34,24 @@ enum SelfTest {
             check("closed pane's shell is gone", childCount() == 2)
             check("focus moved to a live pane", tiles.focused.map { tiles.panes[$0] != nil } ?? false)
 
+            // Remaining layout: two panes. Navigation hotkeys.
+            if let leaves = tiles.tree?.leaves, leaves.count == 2 {
+                tiles.focusPane(number: 1)
+                check("⌘1 focuses first pane", tiles.focused == leaves[0])
+                tiles.focusPane(number: 9)
+                check("⌘9 out of range is a no-op", tiles.focused == leaves[0])
+                let (a, b) = (leaves[0], leaves[1])
+                let dir: Direction = isSideBySide(tiles, a, b) ? .right : .down
+                tiles.focusNeighbor(dir)
+                check("focus neighbour moves focus", tiles.focused == b)
+                tiles.swapWithNeighbor(dir == .right ? .left : .up)
+                check("swap reorders panes", tiles.tree?.leaves == [b, a])
+                check("focus follows swapped pane", tiles.focused == b)
+                check("frames valid after swap", framesValid(tiles))
+            } else {
+                check("expected two panes before navigation checks", false)
+            }
+
             extraChecks(tiles)
             await step(0.3)
 
@@ -69,6 +87,11 @@ enum SelfTest {
             }
         }
         return true
+    }
+
+    static func isSideBySide(_ tiles: TilesViewController, _ a: PaneID, _ b: PaneID) -> Bool {
+        guard let fa = tiles.panes[a]?.frame, let fb = tiles.panes[b]?.frame else { return false }
+        return abs(fa.minY - fb.minY) < 1
     }
 
     /// Number of live direct children of this process (the shells).
