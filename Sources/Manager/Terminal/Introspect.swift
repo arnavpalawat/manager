@@ -41,6 +41,14 @@ enum Introspect {
         return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
     }
 
+    /// `path` as the kernel reports it (FSEvents, PROC_PIDVNODEPATHINFO): symlinks resolved,
+    /// `/private` kept. (URL.resolvingSymlinksInPath strips /private, so it never matches.)
+    static func canonicalPath(_ path: String) -> String? {
+        guard let p = realpath(path, nil) else { return nil }
+        defer { free(p) }
+        return String(cString: p)
+    }
+
     /// Short executable name of `pid` (up to 32 chars on macOS).
     static func name(of pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 64)

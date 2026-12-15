@@ -7,6 +7,57 @@ extension SelfTest {
     static func changesChecks(_ tiles: TilesViewController) async {
         await busyChecks(tiles)
         await repoMonitorChangeChecks()
+        await attributionChecks(tiles)
+    }
+
+    /// End-to-end attribution in a scratch repo, driven through a live terminal.
+    static func attributionChecks(_ tiles: TilesViewController) async {
+        guard let term = tiles.focused.flatMap({ tiles.panes[$0] as? TermPane }) else { return }
+        let dir = makeScratchRepo(files: ["a.txt": "a\n", "pre.txt": "p\n"])
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try? "dirty\n".write(toFile: dir + "/pre.txt", atomically: true, encoding: .utf8)
+        let real = realpathString(dir)
+
+        let tracker = VCSTracker()
+        tracker.activityProvider = { tiles.terminalActivity() }
+        tracker.start(sessionRoot: dir)
+        defer { tracker.stop() }
+        check("attribution: tracks the scratch repo (canonical root)",
+              await waitUntil(5) { tracker.state == .tracking(root: real) && tracker.attributor != nil })
+        check("attribution: dirty-at-start file is unobserved",
+              tracker.attributor?.grouped(order: []).map(\.key) == [.unobserved])
+
+        // Builtins only: no fork, so only the Return keypress marks this terminal active.
+        // Type the text programmatically, but press Return as a real key event through the
+        // app's event queue: that's the path a user's keypress takes.
+        let home = term.cwd ?? NSHomeDirectory()
+        tiles.focus(term.paneID)
+        term.terminalView.send(txt: "builtin cd '\(dir)' && echo x >> a.txt")
+        await step(0.2)
+        check("attribution: Return key event was delivered", postReturnKey(to: term))
+        check("attribution: silent command is credited to its terminal",
+              await waitUntil(8) { tracker.attributor?.records["a.txt"]?.owners == [term.paneID] })
+
+        await step(ChangeAttributor(repoRoot: "/", baseline: []).grace + 1)
+        let runs = RepoMonitor.shared.statusRuns
+        await step(1.5)
+        check("attribution: idle repo runs no git status", RepoMonitor.shared.statusRuns == runs)
+
+        try? "ext\n".write(toFile: dir + "/ext.txt", atomically: false, encoding: .utf8)
+        check("attribution: write with every terminal idle is external",
+              await waitUntil(5) { tracker.attributor?.records["ext.txt"]?.external == true })
+
+        _ = ProcessRunner.run(ProcessRunner.gitPath,
+                              ["-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid",
+                               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                               "commit", "-qam", "commit"], cwd: dir)
+        check("attribution: committed files drop out, timeline kept",
+              await waitUntil(5) {
+                  let a = tracker.attributor
+                  return a?.records["a.txt"] == nil && a?.baseline["pre.txt"] == nil
+                      && a?.timeline.contains { $0.path == "a.txt" } == true
+              })
+        term.terminalView.send(txt: "builtin cd '\(home)'\r")
     }
 
     /// A throwaway repo under /var (really /private/var), to exercise path canonicalisation.
@@ -58,6 +109,20 @@ extension SelfTest {
               RepoMonitor.shared.isFileLevel(dir) == false)
         RepoMonitor.shared.unsubscribe(dir, owner: statusOwner)
         check("monitor: unwatched once unsubscribed", !RepoMonitor.shared.watchedRoots.contains(dir))
+    }
+
+    /// Post a real Return keyDown to the terminal's window (passes local monitors, then the view).
+    static func postReturnKey(to term: TermPane) -> Bool {
+        guard let window = term.window,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil,
+                                           characters: "\r", charactersIgnoringModifiers: "\r",
+                                           isARepeat: false, keyCode: 36)
+        else { return false }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.postEvent(event, atStart: false)
+        return true
     }
 
     static func busyChecks(_ tiles: TilesViewController) async {

@@ -302,13 +302,14 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     }
 }
 
-/// Reports Return keypresses (and pasted newlines) so fast, silent commands still
-/// leave a trace of activity.
+/// Reports pastes that contain a newline (they submit a command). Return keypresses are
+/// observed by the tiles controller's key monitor: SwiftTerm's `keyDown` isn't overridable,
+/// and its input path bypasses `send(source:data:)`.
 private final class SubmitObservingTerminalView: LocalProcessTerminalView {
     var onSubmit: (() -> Void)?
 
-    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        if data.contains(0x0d) || data.contains(0x0a) { onSubmit?() }
-        super.send(source: source, data: data)
+    override func paste(_ sender: Any) {
+        if NSPasteboard.general.string(forType: .string)?.contains(where: \.isNewline) == true { onSubmit?() }
+        super.paste(sender)
     }
 }
