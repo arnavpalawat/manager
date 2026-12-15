@@ -129,6 +129,8 @@ enum SelfTest {
                 term.terminalView.send(txt: "cd '\(repo)'\n")
                 await step(2.5)
                 try? FileManager.default.removeItem(atPath: other)
+                await summaryChecks(term)
+                await dashboardChecks(tiles, failing: term)
             } else {
                 check("focused pane is a terminal", false)
             }
@@ -139,8 +141,15 @@ enum SelfTest {
             check("only repos terminals are in stay watched", RepoMonitor.shared.watchedRoots == termRepos)
 
             // Idle: once output stops, the poller must switch itself off (no wakeups).
-            await step(11.5)
-            check("activity poller suspends when idle", ActivityPoller.shared.isSuspended)
+            // Shells may print late (async prompts), so wait for suspension and then check it
+            // happened within the activity window (+ tick and leeway slack) of the last output.
+            let terms = tiles.panes.values.compactMap { $0 as? TermPane }
+            let deadline = Date().addingTimeInterval(25)
+            while !ActivityPoller.shared.isSuspended && Date() < deadline { await step(0.25) }
+            let quietFor = CFAbsoluteTimeGetCurrent() - (terms.map(\.activity.last).max() ?? 0)
+            let window = ActivityPoller.shared.activeWindow
+            check(String(format: "activity poller suspends when idle (%.1fs after last output)", quietFor),
+                  ActivityPoller.shared.isSuspended && quietFor < window + 2.5)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
@@ -268,9 +277,12 @@ enum SelfTest {
     }
 
     /// Number of live direct children of this process (the shells).
+    /// Live shell children of this process. Only shells are counted: short-lived helpers
+    /// (git check-ignore from off-main explorer listing, git status…) may be alive at any moment.
     static func childCount() -> Int {
         var pids = [pid_t](repeating: 0, count: 256)
-        let n = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        return Int(max(0, n))
+        let n = Int(max(0, proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))))
+        let shell = ((ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh") as NSString).lastPathComponent
+        return pids.prefix(n).filter { Introspect.name(of: $0) == shell }.count
     }
 }

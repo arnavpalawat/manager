@@ -36,6 +36,18 @@ enum Theme {
         }
     }
 
+    /// Status dot colour for a terminal summary.
+    static func stateColor(_ state: TermStatus.State) -> NSColor {
+        switch state {
+        case .idle: return .tertiaryLabelColor
+        case .running: return focusAccent
+        case .waiting: return hex(0xcca700)
+        case .serving, .succeeded: return gitAdded
+        case .failed: return gitConflict
+        case .fullscreen: return hex(0xc586c0)
+        }
+    }
+
     // Dark+ syntax colours.
     private static let syntaxComment = hex(0x6a9955)
     private static let syntaxString = hex(0xce9178)

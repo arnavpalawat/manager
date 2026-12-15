@@ -54,7 +54,9 @@ final class TilesViewController: NSViewController {
         pane.onRequestFocus = { [weak self] pane in self?.focus(pane.paneID) }
         pane.onRepoChange = { [weak self] pane in
             if pane.paneID == self?.focused { self?.updateGitFollow() }
+            self?.refreshDashboard()
         }
+        pane.onStatusChange = { [weak self] _ in self?.refreshDashboard() }
         return pane
     }
 
@@ -213,6 +215,31 @@ final class TilesViewController: NSViewController {
         container.paneViews = panes.mapValues { $0 as NSView }
         container.tree = tree
         container.focused = focused
+        refreshDashboard() // pane numbers follow the layout
+    }
+
+    // MARK: Dashboard
+
+    var dashboardPane: DashboardPane? { panes.values.lazy.compactMap { $0 as? DashboardPane }.first }
+
+    /// ⇧⌘O: overview of every terminal (below the focused pane), or close it.
+    @objc func toggleDashboard(_ sender: Any?) {
+        if let d = dashboardPane { return close(d.paneID) }
+        let d = DashboardPane()
+        d.onSelect = { [weak self] id in self?.focus(id) }
+        insert(d, axis: .vertical, takeFocus: false)
+    }
+
+    /// Rebuild card data; the pane itself skips the redraw when nothing changed.
+    func refreshDashboard() {
+        guard let dash = dashboardPane, let leaves = tree?.leaves else { return }
+        let entries = leaves.enumerated().compactMap { i, id -> DashboardPane.Entry? in
+            guard let t = panes[id] as? TermPane else { return nil }
+            return DashboardPane.Entry(id: id, number: i + 1, status: t.status,
+                                       cwd: (t.cwd.map { ($0 as NSString).abbreviatingWithTildeInPath }) ?? "",
+                                       git: t.statusBar.gitText)
+        }
+        dash.update(entries)
     }
 
     /// Track focus changes made with the mouse. Runs only on clicks, so idle cost is zero.

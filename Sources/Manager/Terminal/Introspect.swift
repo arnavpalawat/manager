@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ManagerKit
 
 /// Direct Darwin process introspection: no shell integration or polling subprocesses.
 enum Introspect {
@@ -20,6 +21,24 @@ enum Introspect {
         guard ptyFD >= 0 else { return nil }
         let pg = tcgetpgrp(ptyFD)
         return pg > 0 ? pg : nil
+    }
+
+    /// argv of `pid` via KERN_PROCARGS2 (only works for the user's own processes, which these are).
+    static func argv(of pid: pid_t) -> [String] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return [] }
+        return ProcArgs.parse(Data(buf.prefix(size)))
+    }
+
+    /// When `pid` started, from the kernel (exact, unlike the time we first noticed it).
+    static func startTime(of pid: pid_t) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
     }
 
     /// Short executable name of `pid` (up to 32 chars on macOS).

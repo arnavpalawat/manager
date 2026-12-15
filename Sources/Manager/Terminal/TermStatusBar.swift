@@ -33,10 +33,39 @@ final class TermStatusBar: NSView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    var cwdText: String {
-        get { left.stringValue }
-        set { if left.stringValue != newValue { left.stringValue = newValue } }
+    /// Working directory: shown on the left until a summary exists, then as the tooltip.
+    var cwdText: String = "" {
+        didSet { if cwdText != oldValue { renderLeft() } }
     }
+
+    private var summary: TermStatus?
+
+    /// "● headline — detail" coloured by state; replaces the cwd on the left.
+    func setSummary(_ status: TermStatus) {
+        summary = status
+        renderLeft()
+    }
+
+    private func renderLeft() {
+        toolTip = cwdText
+        let font = NSFont.systemFont(ofSize: 10.5)
+        let s = NSMutableAttributedString()
+        if let st = summary {
+            left.lineBreakMode = .byTruncatingTail
+            s.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: Theme.stateColor(st.state)]))
+            s.append(NSAttributedString(string: st.headline, attributes: [.foregroundColor: Theme.sidebarText]))
+            if let d = st.detail, !d.isEmpty {
+                s.append(NSAttributedString(string: "  " + d, attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+            }
+        } else {
+            left.lineBreakMode = .byTruncatingHead
+            s.append(NSAttributedString(string: cwdText, attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        s.addAttribute(.font, value: font, range: NSRange(location: 0, length: s.length))
+        if left.attributedStringValue != s { left.attributedStringValue = s }
+    }
+
+    var summaryText: String { left.stringValue }
 
     /// nil = not in a repo.
     func setGit(_ status: GitStatus?, inRepo: Bool) {
