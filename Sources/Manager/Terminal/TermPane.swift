@@ -17,6 +17,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     let statusBar = TermStatusBar()
     let spec: TermSpec
     let activity = ActivityStamp()
+    /// Foreground-command windows, for attributing repo changes to this terminal.
+    let busy: TerminalActivityTracker
     private(set) var exitCode: Int32?
     private(set) var isRunning = false
 
@@ -56,8 +58,11 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     init(id: PaneID = PaneID(), spec: TermSpec) {
         self.paneID = id
         self.spec = spec
-        terminalView = LocalProcessTerminalView(frame: .zero)
+        let view = SubmitObservingTerminalView(frame: .zero)
+        terminalView = view
+        busy = TerminalActivityTracker(paneID: id)
         super.init(frame: .zero)
+        view.onSubmit = { [busy] in busy.noteSubmit() }
 
         terminalView.processDelegate = self
         terminalView.changeScrollback(TermPane.scrollbackLines)
@@ -85,10 +90,11 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         layer?.backgroundColor = Theme.terminalBackground.cgColor
 
         // Runs on SwiftTerm's I/O thread per output batch: just a timestamp + an edge-triggered wake.
-        let stamp = activity
+        let stamp = activity, tracker = busy
         terminalView.setProcessOutputHandler {
             stamp.touch()
             ActivityPoller.shared.noteActivity()
+            tracker.noteOutput()
         }
     }
 
@@ -108,6 +114,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
             currentDirectory: spec.cwd
         )
         isRunning = true
+        busy.attach(shellPid: terminalView.process.shellPid, ptyFD: terminalView.process.childfd)
         let attachment = AgentTreeAttachment(shellPid: terminalView.process.shellPid, host: self)
         attachment.onFocusOrchestrator = { [weak self] in self.map { $0.onRequestFocus?($0) } }
         attachment.sendToTerminal = { [weak self] text in self?.terminalView.send(txt: text) }
@@ -130,6 +137,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         ActivityPoller.shared.unregister(self)
         setRepo(nil)
         guard isRunning else { return }
+        busy.detach() // before the PTY fd is closed
         terminalView.terminate()
         isRunning = false
     }
@@ -216,8 +224,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     /// Returns true when the foreground job changed.
     @discardableResult
     private func updateForeground() -> Bool {
-        guard let fd = terminalView.process?.childfd,
-              let pg = Introspect.foregroundGroup(ptyFD: fd) else { return false }
+        // Shared probe: the same sample also updates the busy windows used for attribution.
+        guard let pg = busy.probe() else { return false }
         if pg == shellPID {
             guard let job = foreground else { return false }
             // The shell redraws its prompt the moment the job exits, so the last output
@@ -278,6 +286,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         isRunning = false
+        busy.detach()
         self.exitCode = exitCode
         ActivityPoller.shared.unregister(self)
         model?.stop()
@@ -290,5 +299,17 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         // Never leave orphaned shells or repo subscriptions behind.
         if let root = repoRoot { RepoMonitor.shared.unsubscribe(root, owner: self) }
         if isRunning { terminalView.terminate() }
+    }
+}
+
+/// Reports pastes that contain a newline (they submit a command). Return keypresses are
+/// observed by the tiles controller's key monitor: SwiftTerm's `keyDown` isn't overridable,
+/// and its input path bypasses `send(source:data:)`.
+private final class SubmitObservingTerminalView: LocalProcessTerminalView {
+    var onSubmit: (() -> Void)?
+
+    override func paste(_ sender: Any) {
+        if NSPasteboard.general.string(forType: .string)?.contains(where: \.isNewline) == true { onSubmit?() }
+        super.paste(sender)
     }
 }

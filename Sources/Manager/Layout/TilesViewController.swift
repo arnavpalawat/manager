@@ -8,12 +8,16 @@ final class TilesViewController: NSViewController {
     private(set) var panes: [PaneID: TilePane] = [:]
     private(set) var focused: PaneID?
     private var clickMonitor: Any?
+    private var keyMonitor: Any?
+    /// Attributes session-repo changes to terminals; shared by every Changes tile.
+    let vcs = VCSTracker()
 
     /// User-defined env applied to every terminal (wired to the config store later).
     var globalEnv: [String: String] = [:]
     /// Folder chosen for the session; new terminals start here.
     var sessionRoot: String = NSHomeDirectory() {
         didSet {
+            if sessionRoot != oldValue, vcs.state != .idle { vcs.start(sessionRoot: sessionRoot) }
             guard sessionRoot != oldValue, gitPane != nil else { return }
             let root = sessionRoot
             RepoResolver.shared.root(for: root) { [weak self] repo in
@@ -36,11 +40,17 @@ final class TilesViewController: NSViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         if tree == nil { openFirstTerminal() }
+        if vcs.state == .idle {
+            vcs.activityProvider = { [weak self] in self?.terminalActivity() ?? [] }
+            vcs.start(sessionRoot: sessionRoot)
+        }
         installClickMonitor()
+        installSubmitMonitor()
     }
 
     deinit {
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 
     // MARK: Pane creation
@@ -168,6 +178,25 @@ final class TilesViewController: NSViewController {
         }
     }
 
+    /// ⇧⌘G: open a Changes tile (repo changes attributed to terminals) next to the focused pane.
+    @objc func newChangesPane(_ sender: Any?) {
+        let pane = ChangesPane(
+            tracker: vcs,
+            label: { [weak self] in self?.paneLabel($0) },
+            order: { [weak self] in self?.tree?.leaves ?? [] },
+            onFocusPane: { [weak self] in self?.focus($0) })
+        insert(pane, axis: .horizontal, takeFocus: true)
+    }
+
+    /// "Terminal 2 · src": ⌘-number and current directory; nil once the pane is gone.
+    func paneLabel(_ id: PaneID) -> String? {
+        guard let term = panes[id] as? TermPane else { return nil }
+        var s = "Terminal"
+        if let i = tree?.leaves.firstIndex(of: id) { s += " \(i + 1)" }
+        if let cwd = term.cwd { s += " · " + (cwd as NSString).lastPathComponent }
+        return s
+    }
+
     /// ⌥⌘G: pin the git tile to the repo it currently shows (or unpin).
     @objc func togglePinGitTile(_ sender: Any?) {
         guard gitPane != nil else { return }
@@ -211,7 +240,13 @@ final class TilesViewController: NSViewController {
 
     /// Terminate every pane's resources; called on app quit.
     func shutdown() {
+        vcs.stop()
         panes.values.forEach { $0.shutdown() }
+    }
+
+    /// Busy activity of every live terminal, for change attribution.
+    func terminalActivity() -> [TerminalActivity] {
+        panes.values.compactMap { ($0 as? TermPane)?.busy.snapshot() }
     }
 
     // MARK: Rendering
@@ -250,6 +285,20 @@ final class TilesViewController: NSViewController {
                                        git: t.statusBar.gitText)
         }
         dash.update(entries)
+    }
+
+    /// Return in a terminal marks it active, so fast silent commands (`sed -i`, builtins)
+    /// that never show a foreground process can still be credited with their writes.
+    private func installSubmitMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // 36 = Return, 76 = keypad Enter.
+            guard event.keyCode == 36 || event.keyCode == 76, let self, event.window === self.view.window,
+                  let responder = event.window?.firstResponder else { return event }
+            let term = self.panes.values.lazy.compactMap { $0 as? TermPane }.first { $0.terminalView === responder }
+            term?.busy.noteSubmit()
+            return event
+        }
     }
 
     /// Track focus changes made with the mouse. Runs only on clicks, so idle cost is zero.

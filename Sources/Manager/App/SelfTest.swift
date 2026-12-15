@@ -158,6 +158,8 @@ enum SelfTest {
             let window = ActivityPoller.shared.activeWindow
             check(String(format: "activity poller suspends when idle (%.1fs after last output)", quietFor),
                   ActivityPoller.shared.isSuspended && quietFor < window + 2.5)
+            // After the idle check: these produce terminal output.
+            await changesChecks(tiles)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")

@@ -137,8 +137,7 @@ final class ModelAttachment: NSObject {
     /// Where `claude` is in this terminal, checked now (not from a cached poll).
     func claudeState() -> ClaudeState {
         guard let pane, pane.isRunning else { return .absent }
-        let fd = pane.terminalView.process.childfd
-        if let group = Introspect.foregroundGroup(ptyFD: fd),
+        if let group = pane.busy.probe(),
            Introspect.name(of: group) == Self.claudeProcessName {
             return .foreground
         }

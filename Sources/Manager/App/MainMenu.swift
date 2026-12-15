@@ -76,6 +76,7 @@ enum MainMenu {
         viewMenu.addItem(item("Go to File…", #selector(ExplorerViewController.showQuickOpen(_:)), "p", [.command], mainSplit.explorer))
         viewMenu.addItem(item("Toggle Git Tile", #selector(TilesViewController.toggleGitTile(_:)), "g", [.command], tiles))
         viewMenu.addItem(item("Pin Git Tile to Current Repo", #selector(TilesViewController.togglePinGitTile(_:)), "g", [.command, .option], tiles))
+        viewMenu.addItem(item("New Changes Tile", #selector(TilesViewController.newChangesPane(_:)), "g", [.command, .shift], tiles))
         viewMenu.addItem(item("Toggle Dashboard", #selector(TilesViewController.toggleDashboard(_:)), "o", [.command, .shift], tiles))
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
