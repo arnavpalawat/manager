@@ -33,9 +33,12 @@ final class TilesViewController: NSViewController {
         view = container
     }
 
+    /// When true (launcher showing), don't spawn a shell until a workspace is chosen.
+    var deferFirstTerminal = false
+
     override func viewDidAppear() {
         super.viewDidAppear()
-        if tree == nil { openFirstTerminal() }
+        if tree == nil && !deferFirstTerminal { openFirstTerminal() }
         installClickMonitor()
     }
 
@@ -45,8 +48,8 @@ final class TilesViewController: NSViewController {
 
     // MARK: Pane creation
 
-    private func makeTerminal(cwd: String, command: String? = nil) -> TermPane {
-        let pane = TermPane(spec: TermSpec(cwd: cwd, startupCommand: command))
+    private func makeTerminal(id: PaneID = PaneID(), cwd: String, command: String? = nil) -> TermPane {
+        let pane = TermPane(id: id, spec: TermSpec(cwd: cwd, startupCommand: command))
         pane.onExit = { [weak self] pane, code in
             // Clean exits (e.g. typing `exit`) close the tile; failures stay visible.
             if code == 0 { self?.close(pane.paneID) }
@@ -264,6 +267,78 @@ final class TilesViewController: NSViewController {
                 self.focusedDidChange()
             }
             return event
+        }
+    }
+}
+
+// MARK: Workspaces (save / restore layouts)
+
+extension TilesViewController {
+    /// The current layout with what each tile is, for saving. Tiles of kinds that can't be
+    /// recreated are dropped from the tree so the saved layout is always valid.
+    func snapshotLayout() -> SavedLayout? {
+        guard var tree else { return nil }
+        var specs: [String: PaneSpec] = [:]
+        for id in tree.leaves {
+            switch panes[id] {
+            case let t as TermPane:
+                let cmd = t.spec.startupCommand
+                specs[id.uuidString] = PaneSpec(kind: .terminal, cwd: t.cwd ?? t.spec.cwd,
+                                                command: cmd, autostart: cmd != nil)
+            case is GitPane: specs[id.uuidString] = PaneSpec(kind: .git)
+            case is DashboardPane: specs[id.uuidString] = PaneSpec(kind: .dashboard)
+            default:
+                guard let pruned = tree.removing(id) else { return nil }
+                tree = pruned
+            }
+        }
+        return SavedLayout(tree: tree, panes: specs)
+    }
+
+    /// Replace every tile with `layout` (nil/invalid → one terminal) rooted at `root`.
+    /// Terminals start in their saved folder (falling back to `root` if it's gone) and only
+    /// re-run commands marked autostart.
+    func loadLayout(_ layout: SavedLayout?, root: String) {
+        panes.values.forEach { $0.shutdown() }
+        panes = [:]
+        tree = nil
+        focused = nil
+        gitPinned = false
+        sessionRoot = root
+        deferFirstTerminal = false
+
+        guard let layout, layout.isValid, !layout.tree.leaves.isEmpty else {
+            openFirstTerminal()
+            return
+        }
+        var terminals: [TermPane] = []
+        for id in layout.tree.leaves {
+            guard let spec = layout.spec(for: id) else { continue }
+            switch spec.kind {
+            case .terminal:
+                var isDir: ObjCBool = false
+                let cwd = spec.cwd.flatMap { FileManager.default.fileExists(atPath: $0, isDirectory: &isDir) && isDir.boolValue ? $0 : nil } ?? root
+                let t = makeTerminal(id: id, cwd: cwd, command: spec.autostart ? spec.command : nil)
+                panes[id] = t
+                terminals.append(t)
+            case .git:
+                panes[id] = GitPane(id: id)
+            case .dashboard:
+                let d = DashboardPane(id: id)
+                d.onSelect = { [weak self] id in self?.focus(id) }
+                panes[id] = d
+            }
+        }
+        tree = layout.tree
+        apply()
+        terminals.forEach { start($0) }
+        if let first = terminals.first?.paneID ?? layout.tree.leaves.first { focus(first) }
+        if gitPane != nil {
+            RepoResolver.shared.root(for: root) { [weak self] repo in
+                guard let self, self.sessionRoot == root else { return }
+                self.sessionRepoRoot = repo
+                self.updateGitFollow()
+            }
         }
     }
 }

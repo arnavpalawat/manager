@@ -156,6 +156,15 @@ public indirect enum LayoutNode: Equatable, Codable, Sendable {
         }
     }
 
+    /// Same shape with every pane id replaced via `f` (e.g. fresh ids for a template).
+    public func mappingLeaves(_ f: (PaneID) -> PaneID) -> LayoutNode {
+        switch self {
+        case .leaf(let id): return .leaf(f(id))
+        case .split(let ax, let r, let a, let b):
+            return .split(axis: ax, ratio: r, first: a.mappingLeaves(f), second: b.mappingLeaves(f))
+        }
+    }
+
     /// Set the ratio of the split node at `path` (false = first child, true = second).
     public func settingRatio(_ ratio: Double, at path: [Bool]) -> LayoutNode {
         guard case .split(let ax, let r, let a, let b) = self else { return self }

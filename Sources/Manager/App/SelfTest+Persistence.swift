@@ -38,6 +38,54 @@ extension SelfTest {
         check("fixed config clears the error", tiles.view.window?.subtitle.isEmpty == true)
     }
 
+    /// Workspaces: switching saves the current layout and restores the target's. Destructive (replaces all tiles).
+    static func workspaceChecks(_ main: MainSplitViewController) async {
+        guard let ws = (NSApp.delegate as? AppDelegate)?.workspaces else { return check("workspace controller", false) }
+        let tiles = main.tiles
+        let repo = FileManager.default.currentDirectoryPath
+
+        // Shape the current (repo) workspace: terminals + git tile.
+        ws.open(repo)
+        await step(0.8)
+        tiles.splitRight(nil)
+        tiles.toggleGitTile(nil)
+        await step(1.0)
+        let saved = tiles.snapshotLayout()
+        check("snapshot records every tile", saved?.isValid == true && saved?.tree.leaves.count == tiles.panes.count)
+
+        // Switch to another folder: a fresh single terminal there; old shells gone.
+        let other = NSTemporaryDirectory() + "selftest-ws-\(getpid())"
+        try? FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        ws.open(other)
+        await step(1.2)
+        check("new workspace opens one terminal", tiles.panes.count == 1)
+        check("its terminal starts in the folder", (tiles.panes.values.first as? TermPane)?.spec.cwd == other)
+        check("previous workspace's shells are gone", childCount() == 1)
+        check("explorer follows the workspace", main.explorer.tree.rootPath == other)
+
+        // Back: the saved layout returns, same tile ids and kinds.
+        ws.open(repo)
+        await step(1.2)
+        check("switching back restores the layout", tiles.tree == saved?.tree)
+        check("restored git tile", tiles.gitPane != nil)
+        check("restored terminals run shells", childCount() == (saved?.panes.values.filter { $0.kind == .terminal }.count ?? -1))
+
+        // Persisted, most recent first.
+        let onDisk = ws.store.load(WorkspaceList.self, from: WorkspaceController.file)
+        check("workspaces.json lists both, most recent first", onDisk?.items.map(\.root).prefix(2) == [repo, other])
+
+        // Launcher: shown without spawning shells; Skip opens home.
+        tiles.deferFirstTerminal = true
+        if let window = tiles.view.window { ws.showLauncher(over: window) }
+        await step(0.3)
+        check("launcher sheet is shown", ws.isLauncherVisible && tiles.view.window?.attachedSheet != nil)
+        ws.dismissLauncher()
+        await step(1.0)
+        // Home was the adopted workspace at launch, so Skip restores its saved layout.
+        check("Skip opens the home folder workspace", tiles.sessionRoot == NSHomeDirectory() && !tiles.panes.isEmpty)
+        try? FileManager.default.removeItem(atPath: other)
+    }
+
     /// Writes within the same second can keep the old mtime; force a distinct one.
     static func bumpModDate(_ url: URL) {
         try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(Double.random(in: 1...1000))],

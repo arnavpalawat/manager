@@ -160,6 +160,7 @@ enum SelfTest {
             check(String(format: "activity poller suspends when idle (%.1fs after last output)", quietFor),
                   ActivityPoller.shared.isSuspended && quietFor < window + 2.5)
             await step(0.3)
+            await workspaceChecks(main)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
             fflush(stdout)

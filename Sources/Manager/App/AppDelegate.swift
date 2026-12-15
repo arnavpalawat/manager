@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainSplit = MainSplitViewController()
         NSApp.mainMenu = MainMenu.build(main: mainSplit)
         installConfig()
+        installWorkspaces()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -38,6 +39,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
+        if Self.isTestRun {
+            workspaces.adoptCurrent(root: mainSplit.tiles.sessionRoot)
+        } else {
+            workspaces.showLauncher(over: window)
+        }
         if SelfTest.isRequested { SelfTest.run(main: mainSplit) } else if Bench.isRequested { Bench.run(main: mainSplit) }
     }
 
@@ -53,6 +59,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // MARK: Workspaces
+
+    private(set) var workspaces: WorkspaceController!
+
+    private func installWorkspaces() {
+        workspaces = WorkspaceController(store: AppDelegate.store, main: mainSplit)
+        mainSplit.onFolderChosen = { [weak self] path in self?.workspaces.open(path) }
+        // The launcher picks the folder first: don't spawn a throwaway shell in ~.
+        if !Self.isTestRun { mainSplit.tiles.deferFirstTerminal = true }
+        if let fileMenu = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "File" })?.submenu {
+            let recent = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+            let sub = NSMenu(title: "Open Recent")
+            sub.delegate = workspaces
+            recent.submenu = sub
+            fileMenu.addItem(recent)
+        }
+    }
 
     // MARK: Config
 
@@ -86,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        workspaces.saveCurrent() // before shells die, while cwds are still readable
         mainSplit.tiles.shutdown()
         ModelCoordinator.shared.teardown()
     }
