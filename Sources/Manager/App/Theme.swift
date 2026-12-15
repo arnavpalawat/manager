@@ -15,6 +15,7 @@ enum Theme {
     static let sidebarBackground = hex(0x252526)
     static let sidebarText = hex(0xcccccc)
     static let folderTint = hex(0xdcb67a)
+    static let statusBarBackground = hex(0x252526)
     static let divider = hex(0x3c3c3c)
     static let focusAccent = hex(0x007acc, alpha: 0.9)
 

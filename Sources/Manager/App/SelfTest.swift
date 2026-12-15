@@ -91,9 +91,47 @@ enum SelfTest {
             check("build-dir writes don't run git status", RepoMonitor.shared.statusRuns == runs)
             for i in 0..<20 { try? FileManager.default.removeItem(atPath: noise + "-\(i)") }
 
+            // Real cwd tracking (kernel), badges, and git tile following the focused terminal.
+            if let term = tiles.focused.flatMap({ tiles.panes[$0] as? TermPane }) {
+                let realRepo = realpathString(repo)
+                check("terminal cwd read from kernel", term.cwd == realRepo)
+                check("terminal badge shows branch", term.statusBar.gitText.contains(branch))
+
+                let other = NSTemporaryDirectory() + "selftest-other-\(getpid())"
+                try? FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+                _ = ProcessRunner.run(ProcessRunner.gitPath, ["init", "-q", "-b", "otherbranch"], cwd: other)
+                let realOther = realpathString(other)
+
+                term.terminalView.send(txt: "cd '\(other)'\n")
+                await step(2.5)
+                check("cwd follows `cd` within ~1s", term.cwd == realOther)
+                check("badge follows into the other repo", term.statusBar.gitText.contains("otherbranch"))
+                check("git tile follows the focused terminal's repo",
+                      tiles.gitPane?.repoRoot == realOther)
+
+                tiles.togglePinGitTile(nil)
+                term.terminalView.send(txt: "cd /\n")
+                await step(2.5)
+                check("outside any repo: badge is empty", term.repoRoot == nil && term.statusBar.gitText.isEmpty)
+                check("pinned git tile stays on its repo", tiles.gitPane?.repoRoot == realOther)
+                tiles.togglePinGitTile(nil)
+                check("unpinned: falls back to the session repo", tiles.gitPane?.repoRoot == realRepo)
+
+                term.terminalView.send(txt: "cd '\(repo)'\n")
+                await step(2.5)
+                try? FileManager.default.removeItem(atPath: other)
+            } else {
+                check("focused pane is a terminal", false)
+            }
+
             tiles.toggleGitTile(nil)
             check("⌘G again removes it", tiles.gitPane == nil && tiles.panes.count == before)
-            check("closing the tile stops its watcher", RepoMonitor.shared.watchedRoots.isEmpty)
+            let termRepos = Set(tiles.panes.values.compactMap { ($0 as? TermPane)?.repoRoot })
+            check("only repos terminals are in stay watched", RepoMonitor.shared.watchedRoots == termRepos)
+
+            // Idle: once output stops, the poller must switch itself off (no wakeups).
+            await step(11.5)
+            check("activity poller suspends when idle", ActivityPoller.shared.isSuspended)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
@@ -101,6 +139,12 @@ enum SelfTest {
             tiles.shutdown()
             exit(failures == 0 ? 0 : 1)
         }
+    }
+
+    static func realpathString(_ p: String) -> String {
+        guard let r = realpath(p, nil) else { return p }
+        defer { free(r) }
+        return String(cString: r)
     }
 
     /// Run from the repo root (make selftest): the explorer should list it with gitignore dimming.

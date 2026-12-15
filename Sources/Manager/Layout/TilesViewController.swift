@@ -12,7 +12,17 @@ final class TilesViewController: NSViewController {
     /// User-defined env applied to every terminal (wired to the config store later).
     var globalEnv: [String: String] = [:]
     /// Folder chosen for the session; new terminals start here.
-    var sessionRoot: String = NSHomeDirectory()
+    var sessionRoot: String = NSHomeDirectory() {
+        didSet {
+            guard sessionRoot != oldValue, gitPane != nil else { return }
+            let root = sessionRoot
+            RepoResolver.shared.root(for: root) { [weak self] repo in
+                guard let self, self.sessionRoot == root else { return }
+                self.sessionRepoRoot = repo
+                self.updateGitFollow()
+            }
+        }
+    }
 
     override func loadView() {
         container.onRatioChange = { [weak self] path, ratio in
@@ -40,6 +50,9 @@ final class TilesViewController: NSViewController {
         pane.onExit = { [weak self] pane, code in
             // Clean exits (e.g. typing `exit`) close the tile; failures stay visible.
             if code == 0 { self?.close(pane.paneID) }
+        }
+        pane.onRepoChange = { [weak self] pane in
+            if pane.paneID == self?.focused { self?.updateGitFollow() }
         }
         return pane
     }
@@ -128,14 +141,43 @@ final class TilesViewController: NSViewController {
 
     var gitPane: GitPane? { panes.values.lazy.compactMap { $0 as? GitPane }.first }
 
+    /// Repo of the session folder: the git tile's fallback when the focused terminal isn't in a repo.
+    private(set) var sessionRepoRoot: String?
+    /// When pinned, the git tile stays on its repo instead of following focus.
+    private(set) var gitPinned = false
+
     /// ⌘G: show the git tile next to the focused pane, or close it if it's open.
     /// Focus stays in the terminal so typing isn't interrupted.
     @objc func toggleGitTile(_ sender: Any?) {
-        if let g = gitPane { return close(g.paneID) }
-        let pane = GitPane()
-        insert(pane, axis: .horizontal, takeFocus: false)
-        pane.setRepo(GitRepo.root(for: sessionRoot))
+        if let g = gitPane { gitPinned = false; return close(g.paneID) }
+        insert(GitPane(), axis: .horizontal, takeFocus: false)
+        let root = sessionRoot
+        RepoResolver.shared.root(for: root) { [weak self] repo in
+            guard let self, self.sessionRoot == root else { return }
+            self.sessionRepoRoot = repo
+            self.updateGitFollow()
+        }
     }
+
+    /// ⌥⌘G: pin the git tile to the repo it currently shows (or unpin).
+    @objc func togglePinGitTile(_ sender: Any?) {
+        guard gitPane != nil else { return }
+        gitPinned.toggle()
+        if !gitPinned { updateGitFollow() }
+    }
+
+    /// Point the git tile at the focused terminal's repo, else the session repo.
+    /// Focusing the git tile itself (or a terminal still resolving) leaves it where it is.
+    func updateGitFollow() {
+        guard let git = gitPane, !gitPinned else { return }
+        if let term = focused.flatMap({ panes[$0] as? TermPane }), let root = term.repoRoot {
+            git.setRepo(root)
+        } else if focused.map({ panes[$0] is TermPane }) ?? true {
+            git.setRepo(sessionRepoRoot)
+        }
+    }
+
+    private func focusedDidChange() { updateGitFollow() }
 
     func close(_ id: PaneID) {
         guard let pane = panes.removeValue(forKey: id) else { return }
@@ -151,9 +193,11 @@ final class TilesViewController: NSViewController {
 
     func focus(_ id: PaneID) {
         guard let pane = panes[id] else { return }
+        let changed = focused != id
         focused = id
         apply()
         pane.focusContent()
+        if changed { focusedDidChange() }
     }
 
     /// Terminate every pane's resources; called on app quit.
@@ -178,6 +222,7 @@ final class TilesViewController: NSViewController {
             if id != self.focused {
                 self.focused = id
                 self.container.focused = id
+                self.focusedDidChange()
             }
             return event
         }

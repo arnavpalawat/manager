@@ -9,16 +9,26 @@ struct TermSpec {
     var startupCommand: String?
 }
 
-/// One terminal tile: a SwiftTerm view running the user's login shell in a PTY.
-final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
+/// One terminal tile: a SwiftTerm view running the user's login shell in a PTY,
+/// plus a status bar showing its working directory and git badge.
+final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalViewDelegate {
     let paneID: PaneID
     let terminalView: LocalProcessTerminalView
+    let statusBar = TermStatusBar()
     let spec: TermSpec
+    let activity = ActivityStamp()
     private(set) var exitCode: Int32?
     private(set) var isRunning = false
 
+    /// Live working directory of the shell (from the kernel, not shell integration).
+    private(set) var cwd: String?
+    /// Git repo containing `cwd`, if any.
+    private(set) var repoRoot: String?
+
     /// Called on the main thread when the shell exits.
     var onExit: ((TermPane, Int32?) -> Void)?
+    /// Called on main when this terminal moves into a different repo (or out of one).
+    var onRepoChange: ((TermPane) -> Void)?
 
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
@@ -35,15 +45,28 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
         terminalView.nativeBackgroundColor = Theme.terminalBackground
         terminalView.nativeForegroundColor = Theme.terminalForeground
         terminalView.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(terminalView)
+        addSubview(statusBar)
         NSLayoutConstraint.activate([
             terminalView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             terminalView.trailingAnchor.constraint(equalTo: trailingAnchor),
             terminalView.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            terminalView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            terminalView.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: TermStatusBar.height),
         ])
         wantsLayer = true
         layer?.backgroundColor = Theme.terminalBackground.cgColor
+
+        // Runs on SwiftTerm's I/O thread per output batch: just a timestamp + an edge-triggered wake.
+        let stamp = activity
+        terminalView.setProcessOutputHandler {
+            stamp.touch()
+            ActivityPoller.shared.noteActivity()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -62,6 +85,8 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
             currentDirectory: spec.cwd
         )
         isRunning = true
+        ActivityPoller.shared.register(self)
+        updateCwd(spec.cwd)
         if let cmd = spec.startupCommand, !cmd.isEmpty {
             terminalView.send(txt: cmd + "\n")
         }
@@ -69,12 +94,46 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
 
     /// Kill the shell (SIGHUP to the process group via SwiftTerm).
     func shutdown() {
+        ActivityPoller.shared.unregister(self)
+        setRepo(nil)
         guard isRunning else { return }
         terminalView.terminate()
         isRunning = false
     }
 
     func focusContent() { window?.makeFirstResponder(terminalView) }
+
+    var shellPID: pid_t { terminalView.process?.shellPid ?? 0 }
+
+    // MARK: ActivityPolled
+
+    func poll() {
+        guard isRunning, let dir = Introspect.cwd(of: shellPID) else { return }
+        updateCwd(dir)
+    }
+
+    private func updateCwd(_ dir: String) {
+        guard dir != cwd else { return }
+        cwd = dir
+        statusBar.cwdText = (dir as NSString).abbreviatingWithTildeInPath
+        RepoResolver.shared.root(for: dir) { [weak self] root in
+            guard let self, self.cwd == dir else { return } // a newer cd won
+            self.setRepo(root)
+        }
+    }
+
+    private func setRepo(_ root: String?) {
+        guard root != repoRoot else { return }
+        if let old = repoRoot { RepoMonitor.shared.unsubscribe(old, owner: self) }
+        repoRoot = root
+        statusBar.setGit(nil, inRepo: false)
+        if let root {
+            RepoMonitor.shared.subscribe(root, owner: self) { [weak self] status in
+                self?.statusBar.setGit(status, inRepo: true)
+            }
+        }
+        onRepoChange?(self)
+    }
 
     // MARK: LocalProcessTerminalViewDelegate
 
@@ -85,13 +144,15 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         isRunning = false
         self.exitCode = exitCode
+        ActivityPoller.shared.unregister(self)
         let code = exitCode.map(String.init) ?? "signal"
         terminalView.feed(text: "\r\n\u{1b}[2m[process exited: \(code)]\u{1b}[0m\r\n")
         onExit?(self, exitCode)
     }
 
     deinit {
-        // Never leave orphaned shells behind if a pane is dropped without terminate().
+        // Never leave orphaned shells or repo subscriptions behind.
+        if let root = repoRoot { RepoMonitor.shared.unsubscribe(root, owner: self) }
         if isRunning { terminalView.terminate() }
     }
 }
