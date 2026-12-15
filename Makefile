@@ -1,7 +1,7 @@
 APP := build/Manager.app
 BIN := .build/release/Manager
 
-.PHONY: build debug run test bundle clean selftest
+.PHONY: build debug run test bundle clean selftest bench
 
 build:
 	swift build -c release
@@ -29,3 +29,7 @@ clean:
 # In-process UI smoke test against the live window (no Accessibility permission needed).
 selftest: debug
 	.build/debug/Manager --selftest
+
+# Resource benchmark against the release bundle; compare with bench/BASELINE.md.
+bench: bundle
+	$(APP)/Contents/MacOS/Manager --bench | grep '^BENCH'
