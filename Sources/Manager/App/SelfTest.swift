@@ -70,6 +70,7 @@ enum SelfTest {
 
             await keyChecks(tiles, keys)
             await tabChecks(tiles, keys)
+            await editingChecks(tiles, keys)
             await agentTreeChecks(tiles)
             await modelChecks(tiles)
             await explorerChecks(main.explorer)

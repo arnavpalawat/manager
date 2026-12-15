@@ -56,6 +56,12 @@ final class KeyDispatcher: NSObject, NSMenuDelegate {
     }
 
     func handle(_ event: NSEvent) -> Bool {
+        // Text-field behaviour with a selection in a terminal: Delete removes it, typing replaces it.
+        if !isSuspended, event.window != nil, event.window === mainWindow(),
+           let pane = EditRouter.focusedTerminal(in: event.window),
+           pane.handleKeyWithSelection(event) {
+            return true
+        }
         guard let action = resolve(event), let menu else { return false }
         // Edit keys are always consumed: when the command doesn't apply (⌘Z in a terminal,
         // ⌘C with nothing selected) the key must not fall through and be typed instead.

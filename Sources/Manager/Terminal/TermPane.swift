@@ -52,6 +52,18 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         }
     }
 
+    /// Latest line-editor state from the zsh integration (nil: no integration, or a command is running).
+    /// Never trusted on its own: editing re-checks it against the screen before acting.
+    private(set) var promptReport: PromptReport?
+    private var promptObservation: TerminalOscObservation?
+    /// The input text and selection text ⌘A produced, so a following Delete/⌘X knows its exact extent.
+    var inputSelectAll: (text: String, selectionText: String)?
+
+    /// Where the mouse was last released (window coordinates), shared by all panes:
+    /// it anchors a mouse selection to a place on screen. Set by the tiles' mouse monitor.
+    static var lastMouseUp: (window: NSWindow?, point: NSPoint)?
+
+
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
 
@@ -91,6 +103,11 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         terminalView.setProcessOutputHandler {
             stamp.touch()
             ActivityPoller.shared.noteActivity()
+        }
+        // Delivered on SwiftTerm's private queue; state is only touched on main.
+        promptObservation = terminalView.observeOscEvents(codes: [PromptReport.oscCode]) { [weak self] event in
+            guard let report = PromptReport.parse(event.payload) else { return }
+            DispatchQueue.main.async { self?.promptReport = report == .ended ? nil : report }
         }
     }
 
@@ -281,6 +298,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         isRunning = false
+        promptReport = nil
         self.exitCode = exitCode
         ActivityPoller.shared.unregister(self)
         model?.stop()

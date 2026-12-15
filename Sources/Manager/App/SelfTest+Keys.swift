@@ -59,6 +59,7 @@ extension SelfTest {
         let cmdS = keyEvent(1, "s", [.command], window: w)
 
         viewer.open(path)
+        await viewer.settled() // files load off the main thread
         viewer.typeForTesting("B=2\n") // the editor now has focus
         check("editor keys: ⌘Z resolves to Undo", keys.resolve(cmdZ) == .undo)
         check("editor keys: ⌘Z undoes the typed edit",
@@ -111,13 +112,19 @@ extension SelfTest {
         await step(0.8)
         check("tabs: closing a tab's last pane removes the tab", tiles.tabs.count == 1)
         check("tabs: lands back on the first tab", tiles.tree?.leaves == firstTabPanes && tiles.focused == firstFocus)
-        check("tabs: their shells are gone", childCount() == shells)
+        let gone = await until(5) { childCount() == shells }
+        if !gone {
+            let all = ProcessRunner.run("/bin/ps", ["-A", "-o", "pid,ppid,stat,etime,comm"], cwd: "/")?.text ?? ""
+            print("DIAG children=\(childCount()) expected=\(shells)")
+            print(all.split(separator: "\n").filter { $0.split(separator: " ").dropFirst().first == "\(getpid())" }.joined(separator: "\n"))
+        }
+        check("tabs: their shells are gone", gone)
         check("tabs: tab bar hides with one tab", tiles.tabBar.isHidden)
 
         tiles.newTab(nil)
         await step(0.5)
         tiles.closeTab(nil)
         await step(0.8)
-        check("tabs: ⇧⌘W closes the tab and its shells", tiles.tabs.count == 1 && childCount() == shells)
+        check("tabs: ⇧⌘W closes the tab and its shells", await until(5) { tiles.tabs.count == 1 && childCount() == shells })
     }
 }

@@ -97,9 +97,14 @@ final class TilesViewController: NSViewController {
     private func start(_ pane: TilePane) {
         guard let term = pane as? TermPane else { return }
         let base = ProcessInfo.processInfo.environment
+        let shell = TermPane.loginShell
         // Shell integration so `claude` launched here uses this terminal's model.
-        let session = ModelCoordinator.shared.sessionEnvironment(
-            for: term.paneID, shell: TermPane.loginShell, base: base, globalEnv: globalEnv)
+        let model = ModelCoordinator.shared.sessionEnvironment(
+            for: term.paneID, shell: shell, base: base, globalEnv: globalEnv)
+        // Prompt editing chains behind it: zsh honours one ZDOTDIR (see ZshShimChain).
+        let session = ZshShimChain.compose(session: model,
+                                           promptShim: PromptIntegration.directory(shell: shell, base: base),
+                                           userZDOTDIR: globalEnv["ZDOTDIR"] ?? base["ZDOTDIR"])
         term.start(environment: EnvBuilder.build(
             base: base, global: globalEnv, session: session,
             appendPath: Bundle.main.executableURL?.deletingLastPathComponent().path))
@@ -372,7 +377,11 @@ final class TilesViewController: NSViewController {
     /// Track focus changes made with the mouse. Runs only on clicks, so idle cost is zero.
     private func installClickMonitor() {
         guard clickMonitor == nil else { return }
-        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            if event.type == .leftMouseUp {
+                TermPane.lastMouseUp = (event.window, event.locationInWindow)
+                return event
+            }
             guard let self, event.window === self.view.window,
                   let id = self.container.paneID(at: event.locationInWindow) else { return event }
             if id != self.focused {
