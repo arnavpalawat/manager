@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu = MainMenu.build(main: mainSplit)
         installConfig()
         installWorkspaces()
+        installNotifications()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -86,6 +87,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             save.target = workspaces
             fileMenu.addItem(save)
         }
+    }
+
+    // MARK: Notifications
+
+    private(set) var notifier: Notifier!
+
+    private func installNotifications() {
+        let system = Self.isTestRun ? nil : SystemNoticeSink.makeIfBundled()
+        notifier = Notifier(sink: system ?? RecordingNoticeSink())
+        system?.onOpen = { [weak self] id in self?.mainSplit.tiles.focus(id) }
+        notifier.isLooking = { [weak self] id in
+            guard let self else { return false }
+            return NSApp.isActive && self.window?.isKeyWindow == true && self.mainSplit.tiles.focused == id
+        }
+        mainSplit.tiles.notifier = notifier
     }
 
     // MARK: Config

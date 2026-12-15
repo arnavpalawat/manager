@@ -140,6 +140,7 @@ enum SelfTest {
                 await summaryChecks(term)
                 await dashboardChecks(tiles, failing: term)
                 await configChecks(tiles)
+                await notifyChecks(tiles, term: term)
             } else {
                 check("focused pane is a terminal", false)
             }

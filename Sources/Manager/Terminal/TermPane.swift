@@ -163,7 +163,10 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
 
     /// What this terminal is doing (rule-based, free, local).
     private(set) var status = TermStatus(state: .idle, headline: "idle")
-    /// Called on main whenever `status` or the git badge changes (dashboard, notifications).
+    /// Called on main when the summary itself changes: (pane, previous status, duration of a
+    /// job that just finished). Notifications use this; it never fires for git-badge updates.
+    var onSummaryChange: ((TermPane, TermStatus, TimeInterval?) -> Void)?
+    /// Called on main whenever `status` or the git badge changes (dashboard).
     var onStatusChange: ((TermPane) -> Void)?
     private var lastAnalyzedOutput: CFAbsoluteTime = 0
     private var lastAnalysis: CFAbsoluteTime = 0
@@ -228,7 +231,9 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         let next = RuleEngine.evaluate(ctx)
         statusJob = foreground?.pgid
         guard next != status else { return }
+        let previous = status
         status = next
+        onSummaryChange?(self, previous, finished?.duration)
         statusBar.setSummary(next)
         onStatusChange?(self)
     }

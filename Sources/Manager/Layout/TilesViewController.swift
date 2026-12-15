@@ -33,6 +33,9 @@ final class TilesViewController: NSViewController {
         view = container
     }
 
+    /// Sends notifications about terminals the user isn't looking at (set by the app).
+    var notifier: Notifier?
+
     /// When true (launcher showing), don't spawn a shell until a workspace is chosen.
     var deferFirstTerminal = false
 
@@ -60,6 +63,9 @@ final class TilesViewController: NSViewController {
             self?.refreshDashboard()
         }
         pane.onStatusChange = { [weak self] _ in self?.refreshDashboard() }
+        pane.onSummaryChange = { [weak self] pane, old, finished in
+            self?.notifier?.summaryChanged(pane, from: old, finishedDuration: finished)
+        }
         return pane
     }
 
@@ -193,6 +199,7 @@ final class TilesViewController: NSViewController {
 
     func close(_ id: PaneID) {
         guard let pane = panes.removeValue(forKey: id) else { return }
+        notifier?.forget(id)
         // Pick the spatial neighbour before the tree changes, so focus stays local.
         let next = tree.flatMap { t in
             [.left, .up, .right, .down].lazy.compactMap { t.neighbor(of: id, $0) }.first
