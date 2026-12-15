@@ -193,6 +193,13 @@ enum SelfTest {
         explorerVC.viewer.open(repo + "/Package.swift")
         check("viewer highlights Swift keywords", explorerVC.viewer.colorOfFirst("import") == Theme.syntax(.keyword))
 
+        let wide = NSTemporaryDirectory() + "selftest-\(getpid())-wide.txt"
+        FileManager.default.createFile(atPath: wide, contents: Data((String(repeating: "x", count: 400) + "\nshort\n").utf8))
+        explorerVC.viewer.open(wide)
+        check("viewer doesn't wrap long lines",
+              explorerVC.viewer.documentWidth >= 400 * CodeViewerViewController.font.maximumAdvancement.width)
+        try? FileManager.default.removeItem(atPath: wide)
+
         let bin = NSTemporaryDirectory() + "selftest-\(getpid()).bin"
         FileManager.default.createFile(atPath: bin, contents: Data([0x7f, 0x45, 0x00, 0x01]))
         explorerVC.viewer.open(bin)
@@ -236,6 +243,13 @@ enum SelfTest {
               (try? fm.attributesOfItem(atPath: env))?[.posixPermissions] as? Int == 0o600)
         check("editor: saved file is clean", !viewer.hasUnsavedChanges && !viewer.headerText.hasPrefix("●"))
         check("editor: leaving a clean file needs no prompt", viewer.confirmLeavingUnsavedChanges())
+
+        // The no-wrap container is sized on load; a longer typed line must grow it, not wrap.
+        viewer.typeForTesting(String(repeating: "y", count: 300))
+        check("editor: typed long line widens the document, no wrap",
+              viewer.documentWidth >= 300 * CodeViewerViewController.font.maximumAdvancement.width)
+        NSApp.sendAction(Selector(("undo:")), to: window, from: nil) // leave it clean: no save prompt later
+        check("editor: undo of long line leaves file clean", !viewer.hasUnsavedChanges)
     }
 
     static func check(_ name: String, _ ok: Bool) {
