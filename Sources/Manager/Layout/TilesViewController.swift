@@ -1,35 +1,125 @@
 import AppKit
 import ManagerKit
 
-/// Right-hand tiling area. For now it hosts a single terminal pane.
+/// Right-hand tiling area: owns the layout tree, the pane objects and focus.
 final class TilesViewController: NSViewController {
-    private var pane: TermPane?
+    private let container = TileContainerView()
+    private(set) var tree: LayoutNode?
+    private(set) var panes: [PaneID: TilePane] = [:]
+    private(set) var focused: PaneID?
+    private var clickMonitor: Any?
+
     /// User-defined env applied to every terminal (wired to the config store later).
     var globalEnv: [String: String] = [:]
+    /// Folder chosen for the session; new terminals start here.
+    var sessionRoot: String = NSHomeDirectory()
 
     override func loadView() {
-        view = NSView()
+        container.onRatioChange = { [weak self] path, ratio in
+            guard let self, let tree = self.tree else { return }
+            self.tree = tree.settingRatio(ratio, at: path)
+            self.container.tree = self.tree
+        }
+        view = container
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        guard pane == nil else { return }
-        let pane = TermPane(spec: TermSpec(cwd: NSHomeDirectory(), startupCommand: nil))
-        pane.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(pane)
-        NSLayoutConstraint.activate([
-            pane.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pane.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            pane.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            pane.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-        pane.start(environment: EnvBuilder.build(base: ProcessInfo.processInfo.environment, global: globalEnv))
-        pane.focus()
-        self.pane = pane
+        if tree == nil { openFirstTerminal() }
+        installClickMonitor()
     }
 
-    /// Terminate every PTY; called on app quit.
+    deinit {
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+    }
+
+    // MARK: Pane creation
+
+    private func makeTerminal(cwd: String, command: String? = nil) -> TermPane {
+        let pane = TermPane(spec: TermSpec(cwd: cwd, startupCommand: command))
+        pane.onExit = { [weak self] pane, code in
+            // Clean exits (e.g. typing `exit`) close the tile; failures stay visible.
+            if code == 0 { self?.close(pane.paneID) }
+        }
+        return pane
+    }
+
+    private func start(_ pane: TilePane) {
+        (pane as? TermPane)?.start(
+            environment: EnvBuilder.build(base: ProcessInfo.processInfo.environment, global: globalEnv))
+    }
+
+    private func openFirstTerminal() {
+        let pane = makeTerminal(cwd: sessionRoot)
+        panes[pane.paneID] = pane
+        tree = .leaf(pane.paneID)
+        focused = pane.paneID
+        apply()
+        start(pane)
+        pane.focusContent()
+    }
+
+    // MARK: Commands (menu / hotkeys)
+
+    @objc func splitRight(_ sender: Any?) { split(.horizontal) }
+    @objc func splitDown(_ sender: Any?) { split(.vertical) }
+
+    @objc func closePane(_ sender: Any?) {
+        if let focused { close(focused) }
+    }
+
+    private func split(_ axis: SplitAxis) {
+        guard let tree, let target = focused else { return openFirstTerminal() }
+        let pane = makeTerminal(cwd: sessionRoot)
+        panes[pane.paneID] = pane
+        self.tree = tree.splitting(target, axis: axis, newPane: pane.paneID)
+        focus(pane.paneID)
+        start(pane)
+    }
+
+    func close(_ id: PaneID) {
+        guard let pane = panes.removeValue(forKey: id) else { return }
+        // Pick the spatial neighbour before the tree changes, so focus stays local.
+        let next = tree.flatMap { t in
+            [.left, .up, .right, .down].lazy.compactMap { t.neighbor(of: id, $0) }.first
+        }
+        pane.shutdown()
+        tree = tree?.removing(id)
+        focused = nil
+        if let next { focus(next) } else { apply() }
+    }
+
+    func focus(_ id: PaneID) {
+        guard let pane = panes[id] else { return }
+        focused = id
+        apply()
+        pane.focusContent()
+    }
+
+    /// Terminate every pane's resources; called on app quit.
     func shutdown() {
-        pane?.terminate()
+        panes.values.forEach { $0.shutdown() }
+    }
+
+    // MARK: Rendering
+
+    private func apply() {
+        container.paneViews = panes.mapValues { $0 as NSView }
+        container.tree = tree
+        container.focused = focused
+    }
+
+    /// Track focus changes made with the mouse. Runs only on clicks, so idle cost is zero.
+    private func installClickMonitor() {
+        guard clickMonitor == nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, event.window === self.view.window,
+                  let id = self.container.paneID(at: event.locationInWindow) else { return event }
+            if id != self.focused {
+                self.focused = id
+                self.container.focused = id
+            }
+            return event
+        }
     }
 }

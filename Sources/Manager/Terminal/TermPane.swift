@@ -1,4 +1,5 @@
 import AppKit
+import ManagerKit
 import SwiftTerm
 
 /// What to launch in a terminal pane.
@@ -9,7 +10,8 @@ struct TermSpec {
 }
 
 /// One terminal tile: a SwiftTerm view running the user's login shell in a PTY.
-final class TermPane: NSView, LocalProcessTerminalViewDelegate {
+final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
+    let paneID: PaneID
     let terminalView: LocalProcessTerminalView
     let spec: TermSpec
     private(set) var exitCode: Int32?
@@ -21,7 +23,8 @@ final class TermPane: NSView, LocalProcessTerminalViewDelegate {
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
 
-    init(spec: TermSpec) {
+    init(id: PaneID = PaneID(), spec: TermSpec) {
+        self.paneID = id
         self.spec = spec
         terminalView = LocalProcessTerminalView(frame: .zero)
         super.init(frame: .zero)
@@ -65,13 +68,13 @@ final class TermPane: NSView, LocalProcessTerminalViewDelegate {
     }
 
     /// Kill the shell (SIGHUP to the process group via SwiftTerm).
-    func terminate() {
+    func shutdown() {
         guard isRunning else { return }
         terminalView.terminate()
         isRunning = false
     }
 
-    func focus() { window?.makeFirstResponder(terminalView) }
+    func focusContent() { window?.makeFirstResponder(terminalView) }
 
     // MARK: LocalProcessTerminalViewDelegate
 
