@@ -78,6 +78,9 @@ enum SelfTest {
 
         explorerVC.viewer.open(repo + "/README.md")
         check("viewer shows README text", explorerVC.viewer.displayedText.hasPrefix("# Manager"))
+        explorerVC.viewer.open(repo + "/Package.swift")
+        check("viewer highlights Swift keywords", explorerVC.viewer.colorOfFirst("import") == Theme.syntax(.keyword))
+
         let bin = NSTemporaryDirectory() + "selftest-\(getpid()).bin"
         FileManager.default.createFile(atPath: bin, contents: Data([0x7f, 0x45, 0x00, 0x01]))
         explorerVC.viewer.open(bin)

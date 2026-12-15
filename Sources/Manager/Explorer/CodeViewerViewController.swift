@@ -68,6 +68,7 @@ final class CodeViewerViewController: NSViewController {
         switch FileLoader.load(path) {
         case .text(let s):
             setText(s)
+            highlight(s, path: path)
         case .binary:
             show(message: "Binary file — not shown")
         case .tooLarge(let bytes):
@@ -83,6 +84,18 @@ final class CodeViewerViewController: NSViewController {
         textView.scrollToBeginningOfDocument(nil)
     }
 
+    /// One tokenizer pass, attributes applied in a single editing batch.
+    private func highlight(_ s: String, path: String) {
+        guard let lang = SyntaxHighlighter.language(forPath: path), let storage = textView.textStorage else { return }
+        let tokens = SyntaxHighlighter.tokenize(s, lang)
+        storage.beginEditing()
+        for t in tokens {
+            storage.addAttribute(.foregroundColor, value: Theme.syntax(t.kind),
+                                 range: NSRange(location: t.location, length: t.length))
+        }
+        storage.endEditing()
+    }
+
     private func show(message: String) {
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12),
                                                     .foregroundColor: NSColor.secondaryLabelColor]
@@ -91,4 +104,11 @@ final class CodeViewerViewController: NSViewController {
 
     /// For tests.
     var displayedText: String { textView.string }
+
+    /// For tests: foreground colour at the first occurrence of `word`.
+    func colorOfFirst(_ word: String) -> NSColor? {
+        let r = (textView.string as NSString).range(of: word)
+        guard r.location != NSNotFound else { return nil }
+        return textView.textStorage?.attribute(.foregroundColor, at: r.location, effectiveRange: nil) as? NSColor
+    }
 }
