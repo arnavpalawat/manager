@@ -11,7 +11,8 @@ enum SelfTest {
 
     private static var failures = 0
 
-    static func run(tiles: TilesViewController) {
+    static func run(main: MainSplitViewController) {
+        let tiles = main.tiles
         Task { @MainActor in
             await step(0.8) // let the first shell spawn
             check("starts with one pane", tiles.panes.count == 1)
@@ -52,7 +53,7 @@ enum SelfTest {
                 check("expected two panes before navigation checks", false)
             }
 
-            extraChecks(tiles)
+            explorerChecks(main.explorer)
             await step(0.3)
 
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
@@ -62,8 +63,18 @@ enum SelfTest {
         }
     }
 
-    /// Hook for later milestones to append checks.
-    static var extraChecks: (TilesViewController) -> Void = { _ in }
+    /// Run from the repo root (make selftest): the explorer should list it with gitignore dimming.
+    static func explorerChecks(_ explorer: FileTreeViewController) {
+        let repo = FileManager.default.currentDirectoryPath
+        explorer.setRoot(repo)
+        let byName = Dictionary(uniqueKeysWithValues: explorer.rootItems.map { ($0.entry.name, $0.entry) })
+        check("explorer lists Sources/", byName["Sources"]?.isDirectory == true)
+        check("explorer hides .git", byName[".git"] == nil)
+        check("explorer dims gitignored .build", byName[".build"]?.isIgnored == true)
+        check("explorer lists folders first",
+              explorer.rootItems.prefix { $0.entry.isDirectory }.count
+                  == explorer.rootItems.filter(\.entry.isDirectory).count)
+    }
 
     static func check(_ name: String, _ ok: Bool) {
         print("\(ok ? "PASS" : "FAIL")  \(name)")

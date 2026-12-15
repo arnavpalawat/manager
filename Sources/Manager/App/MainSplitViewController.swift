@@ -4,10 +4,13 @@ import AppKit
 final class MainSplitViewController: NSSplitViewController {
     let explorerItem: NSSplitViewItem
     let tilesItem: NSSplitViewItem
+    let explorer = FileTreeViewController()
     let tiles = TilesViewController()
 
     init() {
-        explorerItem = NSSplitViewItem(sidebarWithViewController: PlaceholderViewController(label: "Explorer"))
+        // Plain item, not `sidebarWithViewController`: the sidebar style adds a vibrancy
+        // blur that keeps the window server compositing. Flat colour is free.
+        explorerItem = NSSplitViewItem(viewController: explorer)
         explorerItem.canCollapse = true
         explorerItem.minimumThickness = 180
         tilesItem = NSSplitViewItem(viewController: tiles)
@@ -23,6 +26,7 @@ final class MainSplitViewController: NSSplitViewController {
         splitView.dividerStyle = .thin
         addSplitViewItem(explorerItem)
         addSplitViewItem(tilesItem)
+        explorer.setRoot(tiles.sessionRoot)
     }
 
     override func viewDidAppear() {
@@ -37,25 +41,5 @@ final class MainSplitViewController: NSSplitViewController {
 
     @objc func toggleExplorer(_ sender: Any?) {
         explorerItem.animator().isCollapsed.toggle()
-    }
-}
-
-/// Temporary content until real panes land.
-final class PlaceholderViewController: NSViewController {
-    private let label: String
-    init(label: String) { self.label = label; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func loadView() {
-        let text = NSTextField(labelWithString: label)
-        text.textColor = .secondaryLabelColor
-        text.translatesAutoresizingMaskIntoConstraints = false
-        let root = NSView()
-        root.addSubview(text)
-        NSLayoutConstraint.activate([
-            text.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            text.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-        ])
-        view = root
     }
 }

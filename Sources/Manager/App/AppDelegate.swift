@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        if SelfTest.isRequested { SelfTest.run(tiles: mainSplit.tiles) }
+        if SelfTest.isRequested { SelfTest.run(main: mainSplit) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
