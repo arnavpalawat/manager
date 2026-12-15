@@ -1,8 +1,11 @@
 import AppKit
+import ManagerKit
 
 /// Right-hand tiling area. For now it hosts a single terminal pane.
 final class TilesViewController: NSViewController {
     private var pane: TermPane?
+    /// User-defined env applied to every terminal (wired to the config store later).
+    var globalEnv: [String: String] = [:]
 
     override func loadView() {
         view = NSView()
@@ -20,10 +23,7 @@ final class TilesViewController: NSViewController {
             pane.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             pane.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        var env = ProcessInfo.processInfo.environment
-        env["TERM"] = "xterm-256color"
-        env["COLORTERM"] = "truecolor"
-        pane.start(environment: env.map { "\($0.key)=\($0.value)" })
+        pane.start(environment: EnvBuilder.build(base: ProcessInfo.processInfo.environment, global: globalEnv))
         pane.focus()
         self.pane = pane
     }
