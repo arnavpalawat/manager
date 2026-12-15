@@ -23,6 +23,8 @@ final class TilesViewController: NSViewController {
         get { tabs.active.focused }
         set { tabs.active.focused = newValue }
     }
+    /// ⌃⌥-drag to move tiles.
+    private(set) lazy var drag = TileDragController(tiles: self, container: container)
 
     /// User-defined env applied to every terminal (wired to the config store later).
     var globalEnv: [String: String] = [:]
@@ -41,6 +43,7 @@ final class TilesViewController: NSViewController {
     }
 
     override func loadView() {
+        container.onSizeChange = { [weak self] in self?.drag.cancel() }
         container.onRatioChange = { [weak self] path, ratio in
             guard let self, let tree = self.tree else { return }
             self.tree = tree.settingRatio(ratio, at: path)
@@ -334,6 +337,7 @@ final class TilesViewController: NSViewController {
     func close(_ id: PaneID) {
         guard let pane = panes.removeValue(forKey: id) else { return }
         notifier?.forget(id)
+        if drag.draggedPane == id { drag.cancel() }
         pane.shutdown()
         guard let index = tabs.index(containing: id) else { return apply() }
         let hadFocus = tabs.tabs[index].focused == id
@@ -376,6 +380,15 @@ final class TilesViewController: NSViewController {
     func terminalActivity() -> [TerminalActivity] {
         panes.values.compactMap { ($0 as? TermPane)?.busy.snapshot() }
     }
+
+    /// Commit a drag-and-drop: one layout pass, focus on the moved tile.
+    func applyDrop(_ newTree: LayoutNode, focusing id: PaneID) {
+        if newTree != tree { tree = newTree }
+        focus(id)
+    }
+
+    /// Container size and frames, for the self-test.
+    var containerBounds: NSRect { container.bounds }
 
     // MARK: Rendering
 
@@ -424,6 +437,8 @@ final class TilesViewController: NSViewController {
     private func installSubmitMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // A tile drag in progress owns the keyboard (Esc cancels).
+            if let self, self.drag.handleKeyDown(event) { return nil }
             // 36 = Return, 76 = keypad Enter.
             guard event.keyCode == 36 || event.keyCode == 76, let self, event.window === self.view.window,
                   let responder = event.window?.firstResponder else { return event }
@@ -436,13 +451,20 @@ final class TilesViewController: NSViewController {
     /// Track focus changes made with the mouse. Runs only on clicks, so idle cost is zero.
     private func installClickMonitor() {
         guard clickMonitor == nil else { return }
-        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+        // Installed once and never removed (see TileDragController): also feeds tile drags.
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            // During a tile drag, drags and the release belong to it (and a release is not a
+            // text selection, so it must not re-anchor one).
+            if event.type != .leftMouseDown, let self, self.drag.handleMouse(event) { return nil }
+            if event.type == .leftMouseDragged { return event }
             if event.type == .leftMouseUp {
                 TermPane.lastMouseUp = (event.window, event.locationInWindow)
                 return event
             }
-            guard let self, event.window === self.view.window,
-                  let id = self.container.paneID(at: event.locationInWindow) else { return event }
+            guard let self, event.window === self.view.window else { return event }
+            // ⌃⌥-press on a tile starts a drag; swallow it so the pane never sees the click.
+            if self.drag.shouldCapture(event) { return nil }
+            guard let id = self.container.paneID(at: event.locationInWindow) else { return event }
             if id != self.focused {
                 self.focused = id
                 self.container.focused = id

@@ -68,6 +68,7 @@ enum SelfTest {
                 check("expected two panes before navigation checks", false)
             }
 
+            await dragChecks(tiles)
             await keyChecks(tiles, keys)
             await tabChecks(tiles, keys)
             await editingChecks(tiles, keys)
@@ -301,6 +302,16 @@ enum SelfTest {
     static func check(_ name: String, _ ok: Bool) {
         print("\(ok ? "PASS" : "FAIL")  \(name)")
         if !ok { failures += 1 }
+    }
+
+    /// Poll `cond` until it holds or `seconds` pass; prefer this to fixed sleeps, which flake under load.
+    static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if cond() { return true }
+            await step(0.1)
+        }
+        return cond()
     }
 
     static func step(_ seconds: Double) async {

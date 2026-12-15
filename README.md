@@ -41,6 +41,12 @@ very little CPU, GPU and memory.
   removes a selection inside it, typing or pasting replaces the selection, ⌘X cuts it and
   ⌘⌫ deletes to its start. ⌘← / ⌘→ jump to the start / end of the line. Selecting output
   and pressing ⌘X only copies, since output can't be edited.
+- **Drag tiles with ⌃⌥ (Control-Option) + drag** anywhere in a tile. Drop it on another tile's
+  center to swap them, on its edge to split it and land on that side, or on the window edge to
+  dock full height or width. A highlight shows exactly where it will land; Esc cancels. Plain
+  drags (select), ⌥-drags (block select) and ⌘-clicks (links) still go to the terminal. Apps
+  using terminal mouse reporting never receive ⌃⌥-clicks, and a global tool that already uses
+  ⌃⌥-drag (such as a window manager) takes the gesture first.
 - A status line under each tile shows its current directory and git branch. It follows
   `cd` within about a second, read straight from the kernel, with no shell integration needed.
 - The status line also shows a **live summary** of what the terminal is doing, such as
@@ -293,7 +299,8 @@ defaults. Custom shortcuts are saved in
 | Keyboard shortcuts | ⌘, |
 | Minimize / Hide / Quit | ⌘M / ⌘H / ⌘Q |
 
-Not in the shortcuts window (fixed): **Save layout as template** ⌥⌘S. **Manager ▸ Edit
+Not in the shortcuts window (fixed): **Save layout as template** ⌥⌘S; **drag a tile** to swap,
+split beside or dock it: ⌃⌥ + drag (Esc cancels). **Manager ▸ Edit
 Config…** has no shortcut, since ⌘, opens Keyboard Shortcuts.
 
 With a terminal focused, ⌥← / ⌥→ move between panes rather than jumping a word. Rebind

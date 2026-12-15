@@ -45,7 +45,7 @@ extension SelfTest {
         var typed: [String] = []
         agents.sendToTerminal = { typed.append($0) }
         agents.open(nil)
-        await step(0.4)
+        _ = await waitUntil(3) { agents.isPanelOpen }
         if let panel = agents.panel {
             nodes(in: panel.view).first { $0.id == "s1" }?.onClick?("s1")
             panel.testStage(stop: true)
@@ -82,8 +82,7 @@ extension SelfTest {
 
         // Panel: live view hides the closed agent; "Show closed" brings it back as a ghost.
         agents.open(nil)
-        await step(0.4)
-        check("agent tree: panel opens", agents.isPanelOpen)
+        check("agent tree: panel opens", await waitUntil(3) { agents.isPanelOpen })
         if let panelView = agents.panel?.view {
             check("agent tree: live view shows only the orchestrator", nodes(in: panelView).count == 1)
             (find(in: panelView) { ($0 as? NSButton)?.title == "Show closed" } as? NSButton)?.performClick(nil)
@@ -115,16 +114,6 @@ extension SelfTest {
 
         tiles.closePane(nil)
         await step(0.5)
-    }
-
-    /// Poll instead of a fixed sleep: popover close animations, shell startup, etc. vary in length.
-    static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if cond() { return true }
-            await step(0.1)
-        }
-        return cond()
     }
 
     private static func nodes(in view: NSView) -> [AgentNodeView] {
