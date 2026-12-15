@@ -1,0 +1,28 @@
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var window: NSWindow!
+    private var mainSplit: MainSplitViewController!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = MainMenu.build()
+
+        mainSplit = MainSplitViewController()
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Manager"
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentViewController = mainSplit
+        window.setFrameAutosaveName("ManagerMainWindow")
+        if !window.setFrameUsingName("ManagerMainWindow") { window.center() }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
