@@ -107,6 +107,32 @@ Manager with `MANAGER_SHELL_INTEGRATION=0`.
   you switch back to Manager. A typo keeps the last good settings and shows an error in the
   window's subtitle.
 
+### Notifications
+- macOS notifications when a terminal **needs your input**, hits **an error**, or a
+  command that ran **10 s or longer finishes**.
+- Only for terminals you aren't looking at, meaning Manager isn't frontmost or that terminal
+  isn't focused. Each terminal gets at most one notification of each kind per 30 s.
+- Click a notification to jump to that terminal. macOS asks for permission the first time
+  one is sent.
+
+### AI summaries (optional, off by default)
+- Set `"haikuSummaries": true` in `config.json` to add a one-line **Claude Haiku**
+  summary (marked ✦) to each terminal's status bar and dashboard card.
+- It runs **your own logged-in `claude` CLI**, so it counts against your Claude
+  subscription, not API credits. `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are
+  removed from its environment, because the CLI would otherwise bill the API.
+- Cost control:
+  - only terminals whose status changed are sent
+  - each terminal is sent at most once a minute
+  - all pending terminals go in one batched call, with only one call running at a time
+  - failures (for example, logged out) pause it for 5 minutes
+- **Privacy:** the last ~40 lines of a terminal's output are sent to Anthropic. Common
+  secrets (API keys, tokens, `PASSWORD=…`, private keys, `user:pass@` in URLs) are
+  redacted first, but this is best-effort. Use **Pane ▸ Mute AI Summary for This
+  Terminal** for anything sensitive.
+- This is for personal use with your own login. Don't distribute a build that uses
+  subscription credentials on someone else's behalf.
+
 ### Editor
 - Click a file in the tree (or pick it with ⌘P) to open it below the explorer, and edit it
   in place. **⌘S saves.** A `●` before the file name means there are unsaved changes.
