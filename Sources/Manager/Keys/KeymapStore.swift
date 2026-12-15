@@ -17,10 +17,15 @@ final class KeymapStore {
         load()
     }
 
-    /// `MANAGER_KEYBINDINGS` overrides the location (used by the self-test).
+    /// `MANAGER_KEYBINDINGS` overrides the location. A self-test run never touches the
+    /// user's real file: without an override it gets a fresh per-process temp file.
     nonisolated static var defaultURL: URL {
         if let p = ProcessInfo.processInfo.environment["MANAGER_KEYBINDINGS"], !p.isEmpty {
             return URL(fileURLWithPath: p)
+        }
+        if CommandLine.arguments.contains("--selftest") {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("manager-selftest-keybindings-\(getpid()).json")
         }
         return AppSupport.directory.appendingPathComponent("keybindings.json")
     }
