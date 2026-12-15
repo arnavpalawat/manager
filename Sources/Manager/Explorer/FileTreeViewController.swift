@@ -55,6 +55,11 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         outline.reloadData()
     }
 
+    /// For tests: expand or collapse as a click would.
+    func setExpanded(_ item: FileItem, _ expanded: Bool) {
+        expanded ? outline.expandItem(item) : outline.collapseItem(item)
+    }
+
     @objc private func clicked() {
         guard let item = outline.item(atRow: outline.clickedRow) as? FileItem else { return }
         if item.entry.isDirectory {
