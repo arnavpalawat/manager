@@ -13,6 +13,10 @@ final class MainSplitViewController: NSSplitViewController {
         explorerItem = NSSplitViewItem(viewController: explorer)
         explorerItem.canCollapse = true
         explorerItem.minimumThickness = 180
+        // Hold the width you drag it to. A plain item holds at 250, so any content in the tiles
+        // area hugging at 251 (labels do by default) shrinks the tiles to their minimum and the
+        // explorer springs back to its widest. Sidebar items hold at 260; match that.
+        explorerItem.holdingPriority = NSLayoutConstraint.Priority(260)
         tilesItem = NSSplitViewItem(viewController: tiles)
         tilesItem.minimumThickness = 320
         super.init(nibName: nil, bundle: nil)

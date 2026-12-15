@@ -172,6 +172,7 @@ enum SelfTest {
             await step(0.3)
             await workspaceChecks(main)
 
+            await explorerWidthChecks(main)
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
             fflush(stdout)
             tiles.shutdown()
