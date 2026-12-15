@@ -46,6 +46,13 @@ public enum SyntaxHighlighter {
         let blocks = lang.blockComments.map { (Array($0.open.utf16), Array($0.close.utf16)) }
         let multis = lang.multilineStrings.map { Array($0.utf16) }
         let delims = lang.stringDelims.map { Array($0.utf16) }
+        let keywords = KeywordTable(lang.keywords)
+        // ASCII units that can open a comment or string; any other unit skips the prefix checks.
+        var opensConstruct = [Bool](repeating: false, count: 128)
+        for p in lineComments + blocks.map(\.0) + multis + delims {
+            if let f = p.first, f < 128 { opensConstruct[Int(f)] = true }
+        }
+        let nonASCIIOpener = (lineComments + blocks.map(\.0) + multis + delims).contains { ($0.first ?? 0) >= 128 }
 
         @inline(__always) func at(_ i: Int, _ p: [UInt16]) -> Bool {
             guard i + p.count <= n else { return false }
@@ -61,37 +68,39 @@ public enum SyntaxHighlighter {
         scan: while i < n {
             let c = s[i]
 
-            for p in lineComments where at(i, p) {
-                var j = i + p.count
-                while j < n && s[j] != 10 { j += 1 }
-                tokens.append(Token(location: i, length: j - i, kind: .comment))
-                i = j
-                continue scan
-            }
-            for (open, close) in blocks where at(i, open) {
-                var j = i + open.count
-                while j < n && !at(j, close) { j += 1 }
-                j = min(n, j + close.count)
-                tokens.append(Token(location: i, length: j - i, kind: .comment))
-                i = j
-                continue scan
-            }
-            for q in multis where at(i, q) {
-                var j = i + q.count
-                while j < n && !at(j, q) { j += (s[j] == 92 ? 2 : 1) }
-                j = min(n, j + q.count)
-                tokens.append(Token(location: i, length: j - i, kind: .string))
-                i = j
-                continue scan
-            }
-            for q in delims where at(i, q) {
-                // Single-line string: ends at the closing delimiter or end of line.
-                var j = i + q.count
-                while j < n && s[j] != 10 && !at(j, q) { j += (s[j] == 92 ? 2 : 1) }
-                j = min(n, j < n && s[j] != 10 ? j + q.count : j)
-                tokens.append(Token(location: i, length: j - i, kind: .string))
-                i = j
-                continue scan
+            if c < 128 ? opensConstruct[Int(c)] : nonASCIIOpener {
+                for p in lineComments where at(i, p) {
+                    var j = i + p.count
+                    while j < n && s[j] != 10 { j += 1 }
+                    tokens.append(Token(location: i, length: j - i, kind: .comment))
+                    i = j
+                    continue scan
+                }
+                for (open, close) in blocks where at(i, open) {
+                    var j = i + open.count
+                    while j < n && !at(j, close) { j += 1 }
+                    j = min(n, j + close.count)
+                    tokens.append(Token(location: i, length: j - i, kind: .comment))
+                    i = j
+                    continue scan
+                }
+                for q in multis where at(i, q) {
+                    var j = i + q.count
+                    while j < n && !at(j, q) { j += (s[j] == 92 ? 2 : 1) }
+                    j = min(n, j + q.count)
+                    tokens.append(Token(location: i, length: j - i, kind: .string))
+                    i = j
+                    continue scan
+                }
+                for q in delims where at(i, q) {
+                    // Single-line string: ends at the closing delimiter or end of line.
+                    var j = i + q.count
+                    while j < n && s[j] != 10 && !at(j, q) { j += (s[j] == 92 ? 2 : 1) }
+                    j = min(n, j < n && s[j] != 10 ? j + q.count : j)
+                    tokens.append(Token(location: i, length: j - i, kind: .string))
+                    i = j
+                    continue scan
+                }
             }
 
             if isDigit(c) {
@@ -106,8 +115,7 @@ public enum SyntaxHighlighter {
             if isIdentStart(c) {
                 var j = i + 1
                 while j < n && isIdent(s[j]) { j += 1 }
-                let word = String(utf16CodeUnits: Array(s[i..<j]), count: j - i)
-                if lang.keywords.contains(word) {
+                if keywords.contains(s, i, j) {
                     tokens.append(Token(location: i, length: j - i, kind: .keyword))
                 } else if lang.capitalizedTypes, c >= 65 && c <= 90 {
                     tokens.append(Token(location: i, length: j - i, kind: .type))
@@ -118,6 +126,37 @@ public enum SyntaxHighlighter {
             i += 1
         }
         return tokens
+    }
+}
+
+/// Keyword lookup over a UTF-16 slice without allocating a String per identifier.
+/// Built once per tokenize call (tens of words), queried once per identifier.
+struct KeywordTable {
+    private var buckets: [UInt64: [[UInt16]]] = [:]
+    private var maxLength = 0
+
+    init(_ words: Set<String>) {
+        for w in words {
+            let u = Array(w.utf16)
+            buckets[Self.hash(u, 0, u.count), default: []].append(u)
+            maxLength = max(maxLength, u.count)
+        }
+    }
+
+    /// FNV-1a over s[lo..<hi].
+    @inline(__always) static func hash(_ s: [UInt16], _ lo: Int, _ hi: Int) -> UInt64 {
+        var h: UInt64 = 0xcbf29ce484222325
+        for k in lo..<hi { h = (h ^ UInt64(s[k])) &* 0x100000001b3 }
+        return h
+    }
+
+    @inline(__always) func contains(_ s: [UInt16], _ lo: Int, _ hi: Int) -> Bool {
+        guard hi - lo <= maxLength, let candidates = buckets[Self.hash(s, lo, hi)] else { return false }
+        outer: for c in candidates where c.count == hi - lo {
+            for k in 0..<c.count where c[k] != s[lo + k] { continue outer }
+            return true
+        }
+        return false
     }
 }
 
