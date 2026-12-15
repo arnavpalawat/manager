@@ -1,15 +1,24 @@
 import AppKit
+import ManagerKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var mainSplit: MainSplitViewController!
     private var toolbar: MainToolbar!
 
+    /// Test/bench runs use a throwaway store so they never read or write the user's settings.
+    static let isTestRun = CommandLine.arguments.contains { $0 == "--selftest" || $0.hasPrefix("--bench") }
+    static let store: JSONStore = isTestRun
+        ? JSONStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("manager-test-\(getpid())"))
+        : .appSupport
+    let config = ConfigController(store: AppDelegate.store)
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Before any terminal spawns: they need the shell integration it writes.
         ModelCoordinator.shared.prepare()
         mainSplit = MainSplitViewController()
         NSApp.mainMenu = MainMenu.build(main: mainSplit)
+        installConfig()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -44,6 +53,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // MARK: Config
+
+    private func installConfig() {
+        config.onApply = { [weak self] c, error in
+            guard let self else { return }
+            self.mainSplit.tiles.globalEnv = c.env
+            TermPane.scrollbackLines = c.scrollbackLines
+            self.window?.subtitle = error ?? ""
+        }
+        config.load()
+        let settings = NSMenuItem(title: "Edit Config…", action: #selector(ConfigController.editConfig(_:)), keyEquivalent: ",")
+        settings.target = config
+        NSApp.mainMenu?.item(at: 0)?.submenu?.insertItem(settings, at: 0)
+        NSApp.mainMenu?.item(at: 0)?.submenu?.insertItem(.separator(), at: 1)
+    }
+
+    /// Pick up edits to config.json made while the app was in the background.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        config.reloadIfChanged()
+    }
 
     // Unsaved editor changes: ask on both paths. Closing the window must ask itself, because
     // by the time the resulting terminate asks, the window is already gone.

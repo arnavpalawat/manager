@@ -139,6 +139,7 @@ enum SelfTest {
                 try? FileManager.default.removeItem(atPath: other)
                 await summaryChecks(term)
                 await dashboardChecks(tiles, failing: term)
+                await configChecks(tiles)
             } else {
                 check("focused pane is a terminal", false)
             }
