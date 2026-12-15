@@ -27,6 +27,10 @@ extension SelfTest {
         term.terminalView.send(txt: #"sh -c 'printf "Overwrite config? [y/N] "; read answer'"# + "\n")
         await waitFor(4) { term.status.state == .waiting }
         check("summary: waiting for input", term.status.state == .waiting && term.status.needsAttention)
+        if term.status.state != .waiting {
+            print("  ↳ status:", term.status.headline, "| fg:", term.foreground?.command ?? "-",
+                  "| job lines:", term.summaryLines().suffix(4))
+        }
         term.terminalView.send(txt: "n\n")
         await waitFor(4) { term.foreground == nil }
 
