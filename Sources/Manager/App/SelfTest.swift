@@ -68,6 +68,7 @@ enum SelfTest {
                 check("expected two panes before navigation checks", false)
             }
 
+            await dragChecks(tiles)
             await agentTreeChecks(tiles)
             await modelChecks(tiles)
             await explorerChecks(main.explorer)

@@ -8,6 +8,8 @@ final class TilesViewController: NSViewController {
     private(set) var panes: [PaneID: TilePane] = [:]
     private(set) var focused: PaneID?
     private var clickMonitor: Any?
+    /// ⌃⌥-drag to move tiles.
+    private(set) lazy var drag = TileDragController(tiles: self, container: container)
 
     /// User-defined env applied to every terminal (wired to the config store later).
     var globalEnv: [String: String] = [:]
@@ -25,6 +27,7 @@ final class TilesViewController: NSViewController {
     }
 
     override func loadView() {
+        container.onSizeChange = { [weak self] in self?.drag.cancel() }
         container.onRatioChange = { [weak self] path, ratio in
             guard let self, let tree = self.tree else { return }
             self.tree = tree.settingRatio(ratio, at: path)
@@ -190,6 +193,7 @@ final class TilesViewController: NSViewController {
 
     func close(_ id: PaneID) {
         guard let pane = panes.removeValue(forKey: id) else { return }
+        if drag.draggedPane == id { drag.cancel() }
         // Pick the spatial neighbour before the tree changes, so focus stays local.
         let next = tree.flatMap { t in
             [.left, .up, .right, .down].lazy.compactMap { t.neighbor(of: id, $0) }.first
@@ -213,6 +217,15 @@ final class TilesViewController: NSViewController {
     func shutdown() {
         panes.values.forEach { $0.shutdown() }
     }
+
+    /// Commit a drag-and-drop: one layout pass, focus on the moved tile.
+    func applyDrop(_ newTree: LayoutNode, focusing id: PaneID) {
+        if newTree != tree { tree = newTree }
+        focus(id)
+    }
+
+    /// Container size and frames, for the self-test.
+    var containerBounds: NSRect { container.bounds }
 
     // MARK: Rendering
 
@@ -256,8 +269,10 @@ final class TilesViewController: NSViewController {
     private func installClickMonitor() {
         guard clickMonitor == nil else { return }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, event.window === self.view.window,
-                  let id = self.container.paneID(at: event.locationInWindow) else { return event }
+            guard let self, event.window === self.view.window else { return event }
+            // ⌃⌥-press on a tile starts a drag; swallow it so the pane never sees the click.
+            if self.drag.shouldCapture(event) { return nil }
+            guard let id = self.container.paneID(at: event.locationInWindow) else { return event }
             if id != self.focused {
                 self.focused = id
                 self.container.focused = id
