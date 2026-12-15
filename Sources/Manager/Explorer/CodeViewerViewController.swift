@@ -45,11 +45,21 @@ final class CodeViewerViewController: NSViewController {
                                                        height: CGFloat.greatestFiniteMagnitude)
         scroll.documentView = textView
 
+        let vscode = NSButton(title: "Open in VS Code", target: self, action: #selector(openInVSCode))
+        vscode.bezelStyle = .inline
+        vscode.controlSize = .small
+        vscode.font = .systemFont(ofSize: 10)
+        vscode.translatesAutoresizingMaskIntoConstraints = false
+        vscode.isHidden = VSCode.appURL == nil
+
         root.addSubview(header)
+        root.addSubview(vscode)
         root.addSubview(scroll)
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            header.trailingAnchor.constraint(equalTo: vscode.leadingAnchor, constant: -6),
+            vscode.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
+            vscode.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),
             header.heightAnchor.constraint(equalToConstant: 16),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -82,6 +92,14 @@ final class CodeViewerViewController: NSViewController {
         let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: Theme.terminalForeground]
         textView.textStorage?.setAttributedString(NSAttributedString(string: s, attributes: attrs))
         textView.scrollToBeginningOfDocument(nil)
+    }
+
+    /// Opens the current file (or the explorer root when none) in VS Code.
+    var fallbackPath: () -> String? = { nil }
+
+    @objc private func openInVSCode() {
+        guard let path = currentPath ?? fallbackPath() else { return }
+        VSCode.open(path)
     }
 
     /// One tokenizer pass, attributes applied in a single editing batch.

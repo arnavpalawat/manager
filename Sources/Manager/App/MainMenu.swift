@@ -2,7 +2,8 @@ import AppKit
 
 /// Programmatic main menu (no nib). Actions travel the responder chain.
 enum MainMenu {
-    static func build(tiles: TilesViewController) -> NSMenu {
+    static func build(main mainSplit: MainSplitViewController) -> NSMenu {
+        let tiles = mainSplit.tiles
         let main = NSMenu()
 
         let appItem = NSMenuItem()
@@ -57,7 +58,8 @@ enum MainMenu {
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Toggle Explorer", action: #selector(MainSplitViewController.toggleExplorer(_:)), keyEquivalent: "b")
+        viewMenu.addItem(item("Toggle Explorer", #selector(MainSplitViewController.toggleExplorer(_:)), "b", [.command], mainSplit))
+        viewMenu.addItem(item("Go to File…", #selector(ExplorerViewController.showQuickOpen(_:)), "p", [.command], mainSplit.explorer))
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 

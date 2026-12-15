@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         mainSplit = MainSplitViewController()
-        NSApp.mainMenu = MainMenu.build(tiles: mainSplit.tiles)
+        NSApp.mainMenu = MainMenu.build(main: mainSplit)
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],

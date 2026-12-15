@@ -4,6 +4,7 @@ import AppKit
 final class ExplorerViewController: NSSplitViewController {
     let tree = FileTreeViewController()
     let viewer = CodeViewerViewController()
+    let quickOpen = QuickOpenController()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -17,6 +18,8 @@ final class ExplorerViewController: NSSplitViewController {
         addSplitViewItem(treeItem)
         addSplitViewItem(viewerItem)
         tree.onOpenFile = { [weak self] path in self?.viewer.open(path) }
+        quickOpen.onOpen = { [weak self] path in self?.viewer.open(path) }
+        viewer.fallbackPath = { [weak self] in self?.tree.rootPath }
     }
 
     override func viewDidAppear() {
@@ -29,4 +32,9 @@ final class ExplorerViewController: NSSplitViewController {
     private var didSetInitialRatio = false
 
     func setRoot(_ path: String) { tree.setRoot(path) }
+
+    @objc func showQuickOpen(_ sender: Any?) {
+        guard let window = view.window else { return }
+        quickOpen.show(root: tree.rootPath, over: window)
+    }
 }

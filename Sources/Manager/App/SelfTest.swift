@@ -78,6 +78,14 @@ enum SelfTest {
 
         explorerVC.viewer.open(repo + "/README.md")
         check("viewer shows README text", explorerVC.viewer.displayedText.hasPrefix("# Manager"))
+        explorerVC.showQuickOpen(nil)
+        explorerVC.quickOpen.setQuery("layouttree")
+        let top = explorerVC.quickOpen.currentResults.first ?? ""
+        check("⌘P ranks LayoutTree.swift first", top.hasSuffix("LayoutTree.swift"))
+        check("⌘P excludes gitignored .build", !explorerVC.quickOpen.currentResults.contains { $0.hasPrefix(".build") })
+        explorerVC.quickOpen.close()
+        check("⌘P frees its index on close", explorerVC.quickOpen.currentResults.isEmpty)
+
         explorerVC.viewer.open(repo + "/Package.swift")
         check("viewer highlights Swift keywords", explorerVC.viewer.colorOfFirst("import") == Theme.syntax(.keyword))
 
