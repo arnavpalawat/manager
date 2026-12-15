@@ -41,6 +41,7 @@ final class TilesViewController: NSViewController {
             // Clean exits (e.g. typing `exit`) close the tile; failures stay visible.
             if code == 0 { self?.close(pane.paneID) }
         }
+        pane.onRequestFocus = { [weak self] pane in self?.focus(pane.paneID) }
         return pane
     }
 

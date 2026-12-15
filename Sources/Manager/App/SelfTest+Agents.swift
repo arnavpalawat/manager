@@ -48,6 +48,32 @@ extension SelfTest {
         check("agent tree: closed agent still findable", agents.snapshot?.graph.nodes["s1"]?.end == .completed)
         check("agent tree: button stays while closed agents exist", !agents.button.isHidden)
 
+        // Panel: live view hides the closed agent; "Show closed" brings it back as a ghost.
+        agents.open(nil)
+        await step(0.4)
+        check("agent tree: panel opens", agents.isPanelOpen)
+        if let panelView = agents.panel?.view {
+            check("agent tree: live view shows only the orchestrator", nodes(in: panelView).count == 1)
+            (find(in: panelView) { ($0 as? NSButton)?.title == "Show closed" } as? NSButton)?.performClick(nil)
+            await step(0.4)
+            let all = nodes(in: panelView)
+            check("agent tree: show closed adds the ghost node", all.count == 2 && all.first { $0.id == "s1" }.map { $0.alphaValue < 1 } == true)
+            all.first { $0.id == "s1" }?.onClick?("s1")
+            await step(0.6)
+            let text = (find(in: panelView) { $0 is NSTextView } as? NSTextView)?.string ?? ""
+            check("agent tree: detail shows end state", text.contains("Status: completed"))
+            check("agent tree: detail shows the agent's report", text.contains("working"))
+
+            // Clicking the orchestrator focuses its terminal.
+            tiles.focusPane(number: 1)
+            all.first { $0.id == AgentGraph.rootID }?.onClick?(AgentGraph.rootID)
+            await step(0.4)
+            check("agent tree: orchestrator click focuses its tile", tiles.focused == id)
+            check("agent tree: orchestrator click closes the panel", await waitUntil(2) { !agents.isPanelOpen })
+        } else {
+            check("agent tree: panel has a view", false)
+        }
+
         try? fm.removeItem(at: sessions.appendingPathComponent("\(pid).json"))
         await step(2.5)
         check("agent tree: orchestrator exit marks the tree ended", agents.snapshot?.orchestratorEnded == true)
@@ -55,6 +81,29 @@ extension SelfTest {
 
         tiles.closePane(nil)
         await step(0.5)
+    }
+
+    /// Poll instead of a fixed sleep: popover close animations vary in length.
+    private static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if cond() { return true }
+            await step(0.1)
+        }
+        return cond()
+    }
+
+    private static func nodes(in view: NSView) -> [AgentNodeView] {
+        var out: [AgentNodeView] = []
+        func walk(_ v: NSView) { if let n = v as? AgentNodeView { out.append(n) }; v.subviews.forEach(walk) }
+        walk(view)
+        return out
+    }
+
+    private static func find(in view: NSView, _ match: (NSView) -> Bool) -> NSView? {
+        if match(view) { return view }
+        for s in view.subviews { if let f = find(in: s, match) { return f } }
+        return nil
     }
 
     private static func line(_ s: String) -> Data { Data((s + "\n").utf8) }

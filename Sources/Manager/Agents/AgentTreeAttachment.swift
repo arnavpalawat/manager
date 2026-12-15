@@ -3,18 +3,19 @@ import ManagerKit
 
 /// Per-terminal agent-tree feature: owns the monitor and the tile's agents button.
 /// The button exists only while the tile's Claude session has (or had) subagents.
-final class AgentTreeAttachment {
+final class AgentTreeAttachment: NSObject, NSPopoverDelegate {
     let button = AgentTreeButton()
     private(set) var snapshot: AgentTreeSnapshot?
     private let monitor: AgentTreeMonitor
+    private var popover: NSPopover?
+    private(set) weak var panel: AgentTreePanelController?
 
-    /// Called on the main thread after every change (the panel listens here).
-    var onSnapshot: ((AgentTreeSnapshot) -> Void)?
-    /// Button clicked.
-    var onOpen: ((AgentTreeAttachment) -> Void)?
+    /// The orchestrator was clicked in the panel: bring its terminal to focus.
+    var onFocusOrchestrator: (() -> Void)?
 
     init(shellPid: Int32, host: NSView) {
         monitor = AgentTreeMonitor(shellPid: shellPid, files: AgentTreeMonitor.filesForNewTerminals)
+        super.init()
         button.isHidden = true
         button.target = self
         button.action = #selector(open(_:))
@@ -32,16 +33,39 @@ final class AgentTreeAttachment {
 
     func stop() {
         monitor.stop()
-        onSnapshot = nil
-        onOpen = nil
+        popover?.close()
+        onFocusOrchestrator = nil
     }
 
-    @objc private func open(_ sender: Any?) { onOpen?(self) }
+    var isPanelOpen: Bool { popover?.isShown == true }
+
+    /// Toggle the tree panel under the button.
+    @objc func open(_ sender: Any?) {
+        if let popover, popover.isShown { return popover.close() }
+        guard let snapshot else { return }
+        let vc = AgentTreePanelController(snapshot: snapshot)
+        vc.onFocusOrchestrator = { [weak self] in
+            self?.popover?.close()
+            self?.onFocusOrchestrator?()
+        }
+        let p = NSPopover()
+        p.behavior = .transient
+        p.contentViewController = vc
+        p.delegate = self
+        popover = p
+        panel = vc
+        p.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover = nil
+        panel = nil
+    }
 
     private func apply(_ snap: AgentTreeSnapshot) {
         snapshot = snap
         button.update(graph: snap.graph, ended: snap.orchestratorEnded)
-        onSnapshot?(snap)
+        panel?.update(snap)
     }
 }
 

@@ -22,8 +22,8 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
 
     /// Agent tree for a Claude session running in this terminal (created once the shell starts).
     private(set) var agents: AgentTreeAttachment?
-    /// Called when this pane's agents button is clicked.
-    var onOpenAgents: ((TermPane) -> Void)?
+    /// The agent-tree panel asked for this terminal to be focused (its orchestrator was clicked).
+    var onRequestFocus: ((TermPane) -> Void)?
 
     /// Lines of scrollback kept per terminal; bounds memory per pane.
     static var scrollbackLines = 5_000
@@ -68,7 +68,7 @@ final class TermPane: NSView, TilePane, LocalProcessTerminalViewDelegate {
         )
         isRunning = true
         let attachment = AgentTreeAttachment(shellPid: terminalView.process.shellPid, host: self)
-        attachment.onOpen = { [weak self] _ in self.map { $0.onOpenAgents?($0) } }
+        attachment.onFocusOrchestrator = { [weak self] in self.map { $0.onRequestFocus?($0) } }
         agents = attachment
         if let cmd = spec.startupCommand, !cmd.isEmpty {
             terminalView.send(txt: cmd + "\n")
