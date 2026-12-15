@@ -33,6 +33,14 @@ very little CPU, GPU and memory.
   and prompt load the same way they do in Terminal.app.
 - Split any tile right or down as many times as you like, and drag the dividers to resize.
 - Move focus between tiles with the keyboard, swap tiles, or jump straight to tile 1 to 9.
+- **Tabs (⌘T)**: each tab has its own split layout. Switch with ⇧⌘] / ⇧⌘[ or by clicking the
+  tab bar, which appears once there are two tabs and names each tab after its folder. Shells
+  in background tabs keep running. Closing a tab's last pane closes the tab.
+- **Edit the command you're typing like a text field** (zsh, see
+  [Shell integration](#shell-integration-zsh)): ⌘A selects exactly the command, Delete
+  removes a selection inside it, typing or pasting replaces the selection, ⌘X cuts it and
+  ⌘⌫ deletes to its start. ⌘← / ⌘→ jump to the start / end of the line. Selecting output
+  and pressing ⌘X only copies, since output can't be edited.
 - A status line under each tile shows its current directory and git branch. It follows
   `cd` within about a second, read straight from the kernel, with no shell integration needed.
 - The status line also shows a **live summary** of what the terminal is doing, such as
@@ -48,6 +56,22 @@ very little CPU, GPU and memory.
 - When a tile closes or the app quits, its shell is terminated, so no shells are left running.
 - An idle app does no polling at all: the activity timer only runs while a terminal is
   producing output.
+
+### Shell integration (zsh)
+Text-field editing needs to know exactly what you've typed, which a terminal can't see on
+its own. When your shell is zsh, Manager starts it with `ZDOTDIR` pointing at a small shim
+folder (`~/Library/Application Support/Manager/shell/zsh`). The shim:
+- sources **your own** `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` (from your `ZDOTDIR`,
+  or `$HOME`) unchanged;
+- adds three line-editor hooks that report the command text and cursor to Manager over a
+  private escape sequence, plus one widget that deletes an exact character range on request;
+- restores `ZDOTDIR` before the first prompt, so shells you start inside the terminal are
+  untouched.
+
+Manager never acts on a report without first checking that the reported text is really on
+screen at the cursor, so program output can't fake one. Other shells, running commands and
+full-screen programs (vim, less, htop) keep plain terminal behaviour. To turn it off, launch
+Manager with `MANAGER_SHELL_INTEGRATION=0`.
 
 ### File explorer
 - A file tree in the style of VS Code that loads lazily: it only reads a folder when you
@@ -210,31 +234,49 @@ rm -rf /Applications/Manager.app
 ```
 
 The only other things Manager stores are the saved window position
-(`ManagerMainWindow`) in its user defaults domain, `dev.local.manager`, and, in repos
-where the channel was used, the `manager/` folder inside the repo's `.git` folder.
+(`ManagerMainWindow`) in its user defaults domain, `dev.local.manager`;
+`~/Library/Application Support/Manager/` (your custom shortcuts in `keybindings.json` and
+the zsh integration shim in `shell/`); and, in repos where the channel was used, the
+`manager/` folder inside the repo's `.git` folder.
 
 ---
 
 ## Keyboard shortcuts
 
+Every shortcut below can be changed in **Manager ▸ Keyboard Shortcuts… (⌘,)**: click a
+shortcut and press the new keys. Conflicts are shown with an offer to replace, ⌥/⇧ + letter
+and plain keys are refused (they would stop you typing), and **Reset All** restores these
+defaults. Custom shortcuts are saved in
+`~/Library/Application Support/Manager/keybindings.json` (only what differs from the defaults).
+
 | Action | Shortcut |
 |---|---|
+| New tab / Close tab | ⌘T / ⇧⌘W |
+| Next / previous tab | ⇧⌘] / ⇧⌘[ |
+| Split right | ⌘D |
+| Split down | ⇧⌘D |
+| Close pane (closes the tab with its last pane) | ⌘W |
+| Focus pane left / right / up / down | ⌥ ← → ↑ ↓ |
+| Move (swap) pane left / right / up / down | ⇧⌘ ← → ↑ ↓ |
+| Focus pane 1–9 | ⌘1 … ⌘9 |
+| Start / end of the command line | ⌘← / ⌘→ |
+| Delete to the start of the command | ⌘⌫ |
+| Select the command (in a terminal) / select all | ⌘A |
+| Cut / Copy / Paste | ⌘X / ⌘C / ⌘V |
+| Undo / Redo (editor) | ⌘Z / ⇧⌘Z |
 | Open folder | ⌘O |
 | Save file | ⌘S |
 | Go to file | ⌘P |
 | Toggle explorer | ⌘B |
 | Toggle git tile | ⌘G |
-| Toggle dashboard | ⇧⌘O |
 | Pin git tile to the current repo | ⌥⌘G |
-| Split right | ⌘D |
-| Split down | ⇧⌘D |
-| Close pane | ⌘W |
-| Focus pane left / right / up / down | ⌥⌘ ← → ↑ ↓ |
-| Move (swap) pane left / right / up / down | ⇧⌘ ← → ↑ ↓ |
-| Focus pane 1–9 | ⌘1 … ⌘9 |
-| Undo / Redo | ⌘Z / ⇧⌘Z |
-| Cut / Copy / Paste / Select all | ⌘X / ⌘C / ⌘V / ⌘A |
+| Toggle dashboard | ⇧⌘O |
+| Keyboard shortcuts | ⌘, |
 | Minimize / Hide / Quit | ⌘M / ⌘H / ⌘Q |
+
+With a terminal focused, ⌥← / ⌥→ move between panes rather than jumping a word. Rebind
+Focus Left / Right if you prefer word jumps. Ctrl keys (⌃A, ⌃E, ⌃U, ⌃X…) are never
+intercepted; they always reach the shell or program.
 
 New terminals and the explorer start in your home directory until you choose a folder
 with ⌘O.
@@ -272,7 +314,9 @@ viewer timings). Compare them with [`bench/BASELINE.md`](bench/BASELINE.md).
 ```
 Sources/
   ManagerKit/          Pure logic, no AppKit. Unit-tested.
-    Layout/            LayoutTree: split tree with neighbour lookup
+    Layout/            LayoutTree: split tree with neighbour lookup; TabSet: tabs
+    Keys/              Keymap and chords (rebindable shortcuts), InputEditPlanner
+    Shell/             PromptReport: the zsh integration's report channel
     Env/               EnvBuilder: environment passed to each terminal
     Files/             DirectoryLister, FileLoader, FileSaver, FuzzyMatcher (⌘P)
     Syntax/            SyntaxHighlighter: single-pass lexical scanner
@@ -283,8 +327,11 @@ Sources/
     Process/           ProcessRunner: small subprocess helper (used for git)
   Manager/             AppKit application shell
     App/               AppDelegate, MainMenu, MainSplitViewController, Theme, SelfTest, Bench
-    Layout/            TilesViewController, TileContainerView, TilePane
-    Terminal/          TermPane (SwiftTerm view + PTY lifecycle), status bar, activity poller
+    Keys/              KeyDispatcher (the one key path), KeymapStore, EditRouter
+    Settings/          Keyboard Shortcuts window
+    Layout/            TilesViewController, TabBarView, TileContainerView, TilePane
+    Terminal/          TermPane (SwiftTerm view + PTY lifecycle), prompt editing, zsh
+                       integration, status bar, activity poller
     Explorer/          File tree, editor, quick open, Open in VS Code
     Git/               Git tile, shared repo monitor, repo resolver
     Agents/            Agent tree monitor, pill and panel
