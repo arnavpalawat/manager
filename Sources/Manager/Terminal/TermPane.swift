@@ -1,0 +1,83 @@
+import AppKit
+import SwiftTerm
+
+/// What to launch in a terminal pane.
+struct TermSpec {
+    var cwd: String
+    /// Optional command typed into the shell once it starts (e.g. `npm run dev`).
+    var startupCommand: String?
+}
+
+/// One terminal tile: a SwiftTerm view running the user's login shell in a PTY.
+final class TermPane: NSView, LocalProcessTerminalViewDelegate {
+    let terminalView: LocalProcessTerminalView
+    let spec: TermSpec
+    private(set) var exitCode: Int32?
+    private(set) var isRunning = false
+
+    /// Called on the main thread when the shell exits.
+    var onExit: ((TermPane, Int32?) -> Void)?
+
+    init(spec: TermSpec) {
+        self.spec = spec
+        terminalView = LocalProcessTerminalView(frame: .zero)
+        super.init(frame: .zero)
+
+        terminalView.processDelegate = self
+        terminalView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        terminalView.nativeBackgroundColor = Theme.terminalBackground
+        terminalView.nativeForegroundColor = Theme.terminalForeground
+        terminalView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(terminalView)
+        NSLayoutConstraint.activate([
+            terminalView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            terminalView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            terminalView.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            terminalView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        wantsLayer = true
+        layer?.backgroundColor = Theme.terminalBackground.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Spawn the login shell. Safe to call once.
+    func start(environment: [String]) {
+        guard !isRunning else { return }
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let shellName = (shell as NSString).lastPathComponent
+        // Leading "-" in argv[0] makes it a login shell, so PATH etc. come from the user's profile.
+        terminalView.startProcess(
+            executable: shell,
+            args: [],
+            environment: environment,
+            execName: "-" + shellName,
+            currentDirectory: spec.cwd
+        )
+        isRunning = true
+        if let cmd = spec.startupCommand, !cmd.isEmpty {
+            terminalView.send(txt: cmd + "\n")
+        }
+    }
+
+    /// Kill the shell (SIGHUP to the process group via SwiftTerm).
+    func terminate() {
+        guard isRunning else { return }
+        terminalView.terminate()
+        isRunning = false
+    }
+
+    func focus() { window?.makeFirstResponder(terminalView) }
+
+    // MARK: LocalProcessTerminalViewDelegate
+
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+
+    func processTerminated(source: TerminalView, exitCode: Int32?) {
+        isRunning = false
+        self.exitCode = exitCode
+        onExit?(self, exitCode)
+    }
+}

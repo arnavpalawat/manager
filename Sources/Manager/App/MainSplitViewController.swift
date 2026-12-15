@@ -9,7 +9,7 @@ final class MainSplitViewController: NSSplitViewController {
         explorerItem = NSSplitViewItem(sidebarWithViewController: PlaceholderViewController(label: "Explorer"))
         explorerItem.canCollapse = true
         explorerItem.minimumThickness = 180
-        tilesItem = NSSplitViewItem(viewController: PlaceholderViewController(label: "Terminals"))
+        tilesItem = NSSplitViewItem(viewController: TilesViewController())
         tilesItem.minimumThickness = 320
         super.init(nibName: nil, bundle: nil)
     }
