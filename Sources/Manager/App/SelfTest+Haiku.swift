@@ -34,16 +34,17 @@ extension SelfTest {
             try? FileManager.default.removeItem(atPath: dir)
         }
         haiku.executable = script
-        haiku.debounce = 0.5
-        haiku.minInterval = 6
+        haiku.debounce = 2      // both terminals settle within this window → one batch
+        haiku.minInterval = 30  // longer than the checks, so no second call sneaks in
         haiku.enabled = true
 
         let terms = Array(tiles.panes.values.compactMap { $0 as? TermPane }.prefix(2))
         guard terms.count == 2 else { return check("two terminals for batching", false) }
         // Both change status at nearly the same time → one batched call.
-        terms[0].terminalView.send(txt: #"sh -c 'echo "API_TOKEN=supersecret123"; echo "error: boom"; sleep 6'"# + "\n")
-        terms[1].terminalView.send(txt: "sleep 6\n")
-        await waitFor(10) { terms.allSatisfy { $0.aiSummary != nil } }
+        // Jobs outlive the checks: a job change (correctly) clears the AI line.
+        terms[0].terminalView.send(txt: #"sh -c 'echo "API_TOKEN=supersecret123"; echo "error: boom"; sleep 20'"# + "\n")
+        terms[1].terminalView.send(txt: "sleep 20\n")
+        await waitFor(12) { terms.allSatisfy { $0.aiSummary != nil } }
         check("AI summary shown for both terminals", terms.allSatisfy { $0.aiSummary?.hasPrefix("fake summary") == true })
         check("two terminals → one batched call", calls() == 1)
         check("status bar shows the AI line", terms[0].statusBar.summaryText.contains("✦ fake summary"))
@@ -56,8 +57,8 @@ extension SelfTest {
 
         // Rate limit: a quick second change doesn't call again before minInterval.
         let before = calls()
-        terms[1].terminalView.send(txt: "\u{3}") // Ctrl-C the sleep → status change
-        await step(2.0)
+        terms.forEach { $0.terminalView.send(txt: "\u{3}") } // Ctrl-C both jobs → status changes
+        await step(3.0)
         check("per-terminal rate limit holds", calls() == before)
 
         // Mute and disable.
