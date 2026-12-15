@@ -27,4 +27,9 @@ final class TilesViewController: NSViewController {
         pane.focus()
         self.pane = pane
     }
+
+    /// Terminate every PTY; called on app quit.
+    func shutdown() {
+        pane?.terminate()
+    }
 }

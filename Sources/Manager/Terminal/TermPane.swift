@@ -18,12 +18,16 @@ final class TermPane: NSView, LocalProcessTerminalViewDelegate {
     /// Called on the main thread when the shell exits.
     var onExit: ((TermPane, Int32?) -> Void)?
 
+    /// Lines of scrollback kept per terminal; bounds memory per pane.
+    static var scrollbackLines = 5_000
+
     init(spec: TermSpec) {
         self.spec = spec
         terminalView = LocalProcessTerminalView(frame: .zero)
         super.init(frame: .zero)
 
         terminalView.processDelegate = self
+        terminalView.changeScrollback(TermPane.scrollbackLines)
         terminalView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         terminalView.nativeBackgroundColor = Theme.terminalBackground
         terminalView.nativeForegroundColor = Theme.terminalForeground
@@ -78,6 +82,13 @@ final class TermPane: NSView, LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         isRunning = false
         self.exitCode = exitCode
+        let code = exitCode.map(String.init) ?? "signal"
+        terminalView.feed(text: "\r\n\u{1b}[2m[process exited: \(code)]\u{1b}[0m\r\n")
         onExit?(self, exitCode)
+    }
+
+    deinit {
+        // Never leave orphaned shells behind if a pane is dropped without terminate().
+        if isRunning { terminalView.terminate() }
     }
 }

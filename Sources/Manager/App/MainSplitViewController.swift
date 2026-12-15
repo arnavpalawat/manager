@@ -4,12 +4,13 @@ import AppKit
 final class MainSplitViewController: NSSplitViewController {
     let explorerItem: NSSplitViewItem
     let tilesItem: NSSplitViewItem
+    let tiles = TilesViewController()
 
     init() {
         explorerItem = NSSplitViewItem(sidebarWithViewController: PlaceholderViewController(label: "Explorer"))
         explorerItem.canCollapse = true
         explorerItem.minimumThickness = 180
-        tilesItem = NSSplitViewItem(viewController: TilesViewController())
+        tilesItem = NSSplitViewItem(viewController: tiles)
         tilesItem.minimumThickness = 320
         super.init(nibName: nil, bundle: nil)
     }
