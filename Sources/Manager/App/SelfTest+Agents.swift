@@ -117,8 +117,8 @@ extension SelfTest {
         await step(0.5)
     }
 
-    /// Poll instead of a fixed sleep: popover close animations vary in length.
-    private static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
+    /// Poll instead of a fixed sleep: popover close animations, shell startup, etc. vary in length.
+    static func waitUntil(_ seconds: Double, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if cond() { return true }
