@@ -69,6 +69,7 @@ enum SelfTest {
             }
 
             await keyChecks(tiles, keys)
+            await tabChecks(tiles, keys)
             await agentTreeChecks(tiles)
             await modelChecks(tiles)
             await explorerChecks(main.explorer)
@@ -302,7 +303,7 @@ enum SelfTest {
     /// Pane views must lie inside the container and not overlap each other.
     static func framesValid(_ tiles: TilesViewController) -> Bool {
         let bounds = tiles.view.bounds
-        let frames = tiles.panes.values.map(\.frame)
+        let frames = tiles.panes.values.filter { $0.superview != nil }.map(\.frame) // active tab only
         guard frames.allSatisfy({ $0.width > 10 && $0.height > 10 && bounds.contains($0) }) else { return false }
         for i in frames.indices {
             for j in frames.indices where j > i {

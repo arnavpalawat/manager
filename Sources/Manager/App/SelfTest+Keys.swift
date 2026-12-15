@@ -76,3 +76,48 @@ extension SelfTest {
               keys.handle(cmdS) && !viewer.hasUnsavedChanges && fm.contents(atPath: path) == Data("A=1\nB=2\n".utf8))
     }
 }
+
+extension SelfTest {
+    /// Tabs: create, switch, background shells survive, emptied tabs disappear.
+    static func tabChecks(_ tiles: TilesViewController, _ keys: KeyDispatcher) async {
+        let w = tiles.view.window
+        let shells = childCount()
+        let firstTabPanes = tiles.tree?.leaves ?? []
+        let firstFocus = tiles.focused
+        check("tabs: ⌘T resolves to New Tab", keys.resolve(keyEvent(17, "t", [.command], window: w)) == .newTab)
+
+        tiles.newTab(nil)
+        await step(0.8)
+        check("tabs: new tab is active", tiles.tabs.count == 2 && tiles.tabs.activeIndex == 1)
+        check("tabs: new tab has one terminal", tiles.tree?.leaves.count == 1)
+        check("tabs: one more shell", childCount() == shells + 1)
+        check("tabs: tab bar shows with two tabs", !tiles.tabBar.isHidden && tiles.tabBar.titles.count == 2)
+        check("tabs: first tab's panes detached", firstTabPanes.allSatisfy { tiles.panes[$0]?.superview == nil })
+
+        tiles.splitRight(nil)
+        await step(0.5)
+        check("tabs: split inside new tab", tiles.tree?.leaves.count == 2 && framesValid(tiles))
+
+        tiles.selectPreviousTab(nil)
+        await step(0.2)
+        check("tabs: previous tab restores its layout", tiles.tree?.leaves == firstTabPanes)
+        check("tabs: previous tab restores its focus", tiles.focused == firstFocus)
+        check("tabs: background tab shells keep running", childCount() == shells + 2)
+        check("tabs: frames valid after switching", framesValid(tiles))
+
+        tiles.selectNextTab(nil)
+        tiles.closePane(nil)
+        tiles.closePane(nil)
+        await step(0.8)
+        check("tabs: closing a tab's last pane removes the tab", tiles.tabs.count == 1)
+        check("tabs: lands back on the first tab", tiles.tree?.leaves == firstTabPanes && tiles.focused == firstFocus)
+        check("tabs: their shells are gone", childCount() == shells)
+        check("tabs: tab bar hides with one tab", tiles.tabBar.isHidden)
+
+        tiles.newTab(nil)
+        await step(0.5)
+        tiles.closeTab(nil)
+        await step(0.8)
+        check("tabs: ⇧⌘W closes the tab and its shells", tiles.tabs.count == 1 && childCount() == shells)
+    }
+}

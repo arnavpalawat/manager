@@ -19,6 +19,9 @@ final class MainMenu {
         add(.quit, #selector(NSApplication.terminate(_:)), NSApp, to: appMenu)
 
         let fileMenu = submenu("File", delegate)
+        add(.newTab, #selector(TilesViewController.newTab(_:)), tiles, to: fileMenu)
+        add(.closeTab, #selector(TilesViewController.closeTab(_:)), tiles, to: fileMenu)
+        fileMenu.addItem(.separator())
         add(.openFolder, #selector(MainSplitViewController.openFolder(_:)), mainSplit, to: fileMenu)
         fileMenu.addItem(.separator())
         // Targets the editor directly, so ⌘S saves the open file even while a terminal has focus.
@@ -60,6 +63,9 @@ final class MainMenu {
         }
 
         let viewMenu = submenu("View", delegate)
+        add(.nextTab, #selector(TilesViewController.selectNextTab(_:)), tiles, to: viewMenu)
+        add(.previousTab, #selector(TilesViewController.selectPreviousTab(_:)), tiles, to: viewMenu)
+        viewMenu.addItem(.separator())
         add(.toggleExplorer, #selector(MainSplitViewController.toggleExplorer(_:)), mainSplit, to: viewMenu)
         add(.goToFile, #selector(ExplorerViewController.showQuickOpen(_:)), mainSplit.explorer, to: viewMenu)
         add(.toggleGitTile, #selector(TilesViewController.toggleGitTile(_:)), tiles, to: viewMenu)

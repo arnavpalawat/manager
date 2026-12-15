@@ -29,6 +29,8 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     var onExit: ((TermPane, Int32?) -> Void)?
     /// Called on main when this terminal moves into a different repo (or out of one).
     var onRepoChange: ((TermPane) -> Void)?
+    /// Called on main when the shell's working directory changes.
+    var onCwdChange: ((TermPane) -> Void)?
 
     /// Agent tree for a Claude session running in this terminal (created once the shell starts).
     private(set) var agents: AgentTreeAttachment?
@@ -239,6 +241,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         guard dir != cwd else { return }
         cwd = dir
         statusBar.cwdText = (dir as NSString).abbreviatingWithTildeInPath
+        onCwdChange?(self)
         RepoResolver.shared.root(for: dir) { [weak self] root in
             guard let self, self.cwd == dir else { return } // a newer cd won
             self.setRepo(root)
