@@ -33,6 +33,14 @@ enum Introspect {
         return ProcArgs.parse(Data(buf.prefix(size)))
     }
 
+    /// When `pid` started, from the kernel (exact, unlike the time we first noticed it).
+    static func startTime(of pid: pid_t) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+    }
+
     /// Short executable name of `pid` (up to 32 chars on macOS).
     static func name(of pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 64)

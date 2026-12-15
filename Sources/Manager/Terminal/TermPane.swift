@@ -123,7 +123,60 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     func poll() {
         guard isRunning else { return }
         if let dir = Introspect.cwd(of: shellPID) { updateCwd(dir) }
-        updateForeground()
+        let jobChanged = updateForeground()
+        // Summarize when output has settled, when the job changed, or every few seconds
+        // during continuous output (a chatty dev server never settles).
+        let now = CFAbsoluteTimeGetCurrent(), last = activity.last
+        let settled = now - last > 0.4 && last > lastAnalyzedOutput
+        if jobChanged || settled || (last > lastAnalyzedOutput && now - lastAnalysis > 5) {
+            analyze()
+            lastAnalyzedOutput = last
+            lastAnalysis = now
+        }
+    }
+
+    // MARK: Summary
+
+    /// What this terminal is doing (rule-based, free, local).
+    private(set) var status = TermStatus(state: .idle, headline: "idle")
+    /// Called on main whenever `status` changes (dashboard, notifications).
+    var onStatusChange: ((TermPane) -> Void)?
+    private var lastAnalyzedOutput: CFAbsoluteTime = 0
+    private var lastAnalysis: CFAbsoluteTime = 0
+    /// Job the current status (and its port) belongs to.
+    private var statusJob: pid_t?
+
+    /// Lines of the screen tail, with soft-wrapped rows rejoined, trailing blanks trimmed.
+    func screenTail(maxLines: Int = 60) -> (lines: [String], fullScreen: Bool) {
+        guard let snap = terminalView.terminalContentSnapshot(region: .history(maximumScrollbackRows: 40))
+        else { return ([], false) }
+        var lines: [String] = []
+        for row in snap.rows where row.absoluteRow <= snap.cursorRow {
+            if row.isWrapped, !lines.isEmpty { lines[lines.count - 1] += row.text } else { lines.append(row.text) }
+        }
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        return (Array(lines.suffix(maxLines)), snap.bufferKind == .alt)
+    }
+
+    private func analyze() {
+        let tail = screenTail()
+        // A finished job only frames the summary until the user does something else at the prompt.
+        let finished = foreground == nil ? lastFinished.flatMap { f in
+            activity.last - f.ended.timeIntervalSinceReferenceDate < 2 ? f : nil
+        } : nil
+        let ctx = TermContext(
+            command: foreground?.command,
+            lastCommand: finished?.command,
+            lastDuration: finished?.duration,
+            isFullScreen: tail.fullScreen,
+            lines: tail.lines,
+            previousPort: foreground != nil && foreground?.pgid == statusJob ? status.port : nil)
+        let next = RuleEngine.evaluate(ctx)
+        statusJob = foreground?.pgid
+        guard next != status else { return }
+        status = next
+        statusBar.setSummary(next)
+        onStatusChange?(self)
     }
 
     // MARK: Foreground job
@@ -140,20 +193,26 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
     private(set) var lastFinished: (command: String, duration: TimeInterval, ended: Date)?
 
     /// Compare the PTY's foreground process group with the shell: different = a command is running.
-    private func updateForeground() {
+    /// Returns true when the foreground job changed.
+    @discardableResult
+    private func updateForeground() -> Bool {
         guard let fd = terminalView.process?.childfd,
-              let pg = Introspect.foregroundGroup(ptyFD: fd) else { return }
+              let pg = Introspect.foregroundGroup(ptyFD: fd) else { return false }
         if pg == shellPID {
-            if let job = foreground {
-                lastFinished = (job.command, Date().timeIntervalSince(job.started), Date())
-                foreground = nil
-            }
-            return
+            guard let job = foreground else { return false }
+            // The shell redraws its prompt the moment the job exits, so the last output
+            // timestamp is a precise end time (the poll itself may be up to ~1s late).
+            let lastOutput = Date(timeIntervalSinceReferenceDate: activity.last)
+            let ended = lastOutput > job.started ? lastOutput : Date()
+            lastFinished = (job.command, ended.timeIntervalSince(job.started), ended)
+            foreground = nil
+            return true
         }
-        guard foreground?.pgid != pg else { return }
+        guard foreground?.pgid != pg else { return false }
         var argv = Introspect.argv(of: pg)
         if argv.isEmpty, let name = Introspect.name(of: pg) { argv = [name] }
-        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Date())
+        foreground = Job(pgid: pg, command: ProcArgs.display(argv), started: Introspect.startTime(of: pg) ?? Date())
+        return true
     }
 
     private func updateCwd(_ dir: String) {
