@@ -11,7 +11,7 @@ Baseline: commit f0f8e6a (before perf work), Apple Silicon, macOS 26.
 | footprint_mb.launch_1pane | 25.9 | 25.7 |
 | footprint_mb.4panes | 37.6 | 41.5 |
 | footprint_mb.9panes | 41.9 | 47.8 |
-| idle_cpu_ms_per_s.9panes | 25.4 | 32.6 |
+| idle_cpu_ms_per_s.9panes (inflated, see below) | 25.4 | 32.6 |
 | idle_wakeups_per_s.9panes | 0.25 | 0.60 |
 | flood_2M_lines.wall_s | 2.14 | 2.18 |
 | flood_2M_lines.cpu_s | 0.90 | 0.89 |
@@ -24,5 +24,8 @@ Baseline: commit f0f8e6a (before perf work), Apple Silicon, macOS 26.
 
 Findings:
 - Viewer (load + syntax highlight of a 2 MB file) dominates everything: ~2 s main-thread block, +330–550 MB.
-- Idle app with 9 shells still uses ~3% of a core.
+- ~~Idle app with 9 shells still uses ~3% of a core.~~ Measurement artefact (corrected
+  in a later commit): the idle window also billed the bench's own `top` spawn and the
+  last shells' startup. Measured cleanly, idle is 0.2–5.6 ms CPU/s with the window
+  visible, and 0 ms/s from outside (`ps`) for a 1-pane app.
 - Footprint does not return after closing 8 panes.
