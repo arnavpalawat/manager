@@ -64,7 +64,8 @@ enum SelfTest {
     }
 
     /// Run from the repo root (make selftest): the explorer should list it with gitignore dimming.
-    static func explorerChecks(_ explorer: FileTreeViewController) {
+    static func explorerChecks(_ explorerVC: ExplorerViewController) {
+        let explorer = explorerVC.tree
         let repo = FileManager.default.currentDirectoryPath
         explorer.setRoot(repo)
         let byName = Dictionary(uniqueKeysWithValues: explorer.rootItems.map { ($0.entry.name, $0.entry) })
@@ -74,6 +75,16 @@ enum SelfTest {
         check("explorer lists folders first",
               explorer.rootItems.prefix { $0.entry.isDirectory }.count
                   == explorer.rootItems.filter(\.entry.isDirectory).count)
+
+        explorerVC.viewer.open(repo + "/README.md")
+        check("viewer shows README text", explorerVC.viewer.displayedText.hasPrefix("# Manager"))
+        let bin = NSTemporaryDirectory() + "selftest-\(getpid()).bin"
+        FileManager.default.createFile(atPath: bin, contents: Data([0x7f, 0x45, 0x00, 0x01]))
+        explorerVC.viewer.open(bin)
+        check("viewer refuses binary", explorerVC.viewer.displayedText.contains("Binary"))
+        try? FileManager.default.removeItem(atPath: bin)
+        explorerVC.viewer.open(repo + "/.build/debug/Manager") // multi-MB executable
+        check("viewer refuses oversized file", explorerVC.viewer.displayedText.contains("too large"))
     }
 
     static func check(_ name: String, _ ok: Bool) {

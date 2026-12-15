@@ -4,7 +4,7 @@ import AppKit
 final class MainSplitViewController: NSSplitViewController {
     let explorerItem: NSSplitViewItem
     let tilesItem: NSSplitViewItem
-    let explorer = FileTreeViewController()
+    let explorer = ExplorerViewController()
     let tiles = TilesViewController()
 
     init() {
