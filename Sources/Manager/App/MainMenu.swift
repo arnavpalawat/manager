@@ -14,6 +14,9 @@ final class MainMenu {
         let tiles = mainSplit.tiles
 
         let appMenu = submenu("Manager", delegate)
+        // Target nil: AppDelegate answers through the responder chain as NSApp's delegate.
+        add(.openShortcuts, #selector(AppDelegate.showShortcuts(_:)), nil, to: appMenu)
+        appMenu.addItem(.separator())
         add(.hide, #selector(NSApplication.hide(_:)), NSApp, to: appMenu)
         appMenu.addItem(.separator())
         add(.quit, #selector(NSApplication.terminate(_:)), NSApp, to: appMenu)

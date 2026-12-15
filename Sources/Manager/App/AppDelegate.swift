@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) var keys: KeyDispatcher!
     private(set) var mainMenu: MainMenu!
     private var keymapObserver: NSObjectProtocol?
+    /// Created on first use, kept for the app's lifetime.
+    private(set) var shortcuts: ShortcutsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Before any terminal spawns: they need the shell integration it writes.
@@ -63,6 +65,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let editor = ProfileEditorController(profiles: coord.profiles, selecting: current)
         editor.onSave = { coord.setProfiles($0) }
         mainSplit.presentAsSheet(editor)
+    }
+
+    @MainActor @objc func showShortcuts(_ sender: Any?) {
+        if shortcuts == nil { shortcuts = ShortcutsWindowController(keys: keys) }
+        shortcuts?.showWindow(sender)
+        shortcuts?.window?.makeKeyAndOrderFront(sender)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
