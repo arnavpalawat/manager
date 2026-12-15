@@ -57,6 +57,14 @@ final class TermStatusBar: NSView {
     }
 
     private var summary: TermStatus?
+    private var ai: String?
+
+    /// Optional AI line; shown (✦) in place of the rule-based detail while present.
+    func setAI(_ text: String?) {
+        guard text != ai else { return }
+        ai = text
+        renderLeft()
+    }
 
     /// "● headline — detail" coloured by state; replaces the cwd on the left.
     func setSummary(_ status: TermStatus) {
@@ -72,7 +80,9 @@ final class TermStatusBar: NSView {
             left.lineBreakMode = .byTruncatingTail
             s.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: Theme.stateColor(st.state)]))
             s.append(NSAttributedString(string: st.headline, attributes: [.foregroundColor: Theme.sidebarText]))
-            if let d = st.detail, !d.isEmpty {
+            if let a = ai {
+                s.append(NSAttributedString(string: "  ✦ " + a, attributes: [.foregroundColor: Theme.focusAccent]))
+            } else if let d = st.detail, !d.isEmpty {
                 s.append(NSAttributedString(string: "  " + d, attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
             }
         } else {

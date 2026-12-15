@@ -175,6 +175,7 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         guard isRunning else { return }
         if let dir = Introspect.cwd(of: shellPID) { updateCwd(dir) }
         let jobChanged = updateForeground()
+        if jobChanged, aiSummary != nil, aiJob != foreground?.pgid { setAISummary(nil, forJob: nil) }
         // Summarize when output has settled, when the job changed, or every few seconds
         // during continuous output (a chatty dev server never settles).
         let now = CFAbsoluteTimeGetCurrent(), last = activity.last
@@ -241,9 +242,35 @@ final class TermPane: NSView, TilePane, ActivityPolled, LocalProcessTerminalView
         }?.absoluteRow
     }
 
+    /// The lines the summary is judged on: the current/last job's own output.
+    func summaryLines() -> [String] { jobTail().lines }
+
+    private func jobTail() -> (lines: [String], fullScreen: Bool) {
+        screenTail(fromRow: (foreground != nil || lastFinished != nil) ? jobStartRow : nil)
+    }
+
+    // MARK: AI summary (optional, Haiku)
+
+    /// Excluded from AI summaries (per terminal).
+    var aiMuted = false {
+        didSet { if aiMuted { setAISummary(nil, forJob: nil) } }
+    }
+    /// One-line AI summary of the current job, if any.
+    private(set) var aiSummary: String?
+    private var aiJob: pid_t?
+
+    /// Show an AI line for `job`; dropped if that job is no longer the one running.
+    func setAISummary(_ text: String?, forJob job: pid_t?) {
+        if text != nil, job != foreground?.pgid { return } // stale: a different job is running now
+        aiSummary = text
+        aiJob = job
+        statusBar.setAI(text)
+        onStatusChange?(self)
+    }
+
     private func analyze() {
         // Judge a job only by its own output, not older commands still on screen.
-        let tail = screenTail(fromRow: (foreground != nil || lastFinished != nil) ? jobStartRow : nil)
+        let tail = jobTail()
         // A finished job only frames the summary until the user does something else at the prompt.
         let finished = foreground == nil ? lastFinished.flatMap { f in
             activity.last - f.ended.timeIntervalSinceReferenceDate < 2 ? f : nil

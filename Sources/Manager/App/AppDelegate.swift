@@ -133,7 +133,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return NSApp.isActive && self.window?.isKeyWindow == true && self.mainSplit.tiles.focused == id
         }
         mainSplit.tiles.notifier = notifier
+
+        haiku = HaikuSummarizer(store: AppDelegate.store)
+        haiku.terminals = { [weak self] in
+            self?.mainSplit.tiles.panes.values.compactMap { $0 as? TermPane } ?? []
+        }
+        mainSplit.tiles.haiku = haiku
+        haiku.enabled = config.config.haikuSummaries // config loaded before this existed
+        if let paneMenu = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "Pane" })?.submenu {
+            paneMenu.addItem(.separator())
+            let mute = NSMenuItem(title: "Mute AI Summary for This Terminal", action: #selector(TilesViewController.toggleAIMute(_:)), keyEquivalent: "")
+            mute.target = mainSplit.tiles
+            paneMenu.addItem(mute)
+        }
     }
+
+    private(set) var haiku: HaikuSummarizer!
 
     // MARK: Config
 
@@ -142,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             self.mainSplit.tiles.globalEnv = c.env
             TermPane.scrollbackLines = c.scrollbackLines
+            self.haiku?.enabled = c.haikuSummaries
             self.window?.subtitle = error ?? ""
         }
         config.load()

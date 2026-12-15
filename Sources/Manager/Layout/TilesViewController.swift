@@ -75,6 +75,15 @@ final class TilesViewController: NSViewController {
 
     /// Sends notifications about terminals the user isn't looking at (set by the app).
     var notifier: Notifier?
+    /// Optional AI summaries (set by the app; inert unless enabled in config).
+    var haiku: HaikuSummarizer?
+
+    /// Pane ▸ Mute AI Summary: exclude the focused terminal from Haiku summaries.
+    @objc func toggleAIMute(_ sender: Any?) {
+        guard let t = focused.flatMap({ panes[$0] as? TermPane }) else { return }
+        t.aiMuted.toggle()
+        if t.aiMuted { haiku?.forget(t.paneID) }
+    }
 
     /// When true (launcher showing), don't spawn a shell until a workspace is chosen.
     var deferFirstTerminal = false
@@ -111,6 +120,7 @@ final class TilesViewController: NSViewController {
         pane.onStatusChange = { [weak self] _ in self?.refreshDashboard() }
         pane.onSummaryChange = { [weak self] pane, old, finished in
             self?.notifier?.summaryChanged(pane, from: old, finishedDuration: finished)
+            self?.haiku?.statusChanged(pane)
         }
         pane.onCwdChange = { [weak self] _ in self?.updateTabBar() }
         return pane
@@ -338,6 +348,7 @@ final class TilesViewController: NSViewController {
         guard let pane = panes.removeValue(forKey: id) else { return }
         notifier?.forget(id)
         if drag.draggedPane == id { drag.cancel() }
+        haiku?.forget(id)
         pane.shutdown()
         guard let index = tabs.index(containing: id) else { return apply() }
         let hadFocus = tabs.tabs[index].focused == id
@@ -427,7 +438,7 @@ final class TilesViewController: NSViewController {
             guard let t = panes[id] as? TermPane else { return nil }
             return DashboardPane.Entry(id: id, number: i + 1, status: t.status,
                                        cwd: (t.cwd.map { ($0 as NSString).abbreviatingWithTildeInPath }) ?? "",
-                                       git: t.statusBar.gitText)
+                                       git: t.statusBar.gitText, ai: t.aiSummary)
         }
         dash.update(entries)
     }

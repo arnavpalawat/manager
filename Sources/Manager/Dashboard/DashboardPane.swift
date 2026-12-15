@@ -15,6 +15,7 @@ final class DashboardPane: NSView, TilePane {
         let status: TermStatus
         let cwd: String
         let git: String
+        var ai: String? = nil
     }
 
     private(set) var entries: [Entry] = []
@@ -103,7 +104,7 @@ private final class Card: NSView {
         s.append(NSAttributedString(string: e.status.headline, attributes: [.foregroundColor: Theme.sidebarText]))
         s.addAttribute(.font, value: NSFont.systemFont(ofSize: 12, weight: .medium), range: NSRange(location: 0, length: s.length))
         title.attributedStringValue = s
-        detail.stringValue = e.status.detail ?? ""
+        detail.stringValue = e.ai.map { "✦ " + $0 } ?? e.status.detail ?? ""
         footer.stringValue = e.git.isEmpty ? e.cwd : "\(e.cwd)   \(e.git)"
         layer?.borderColor = (e.status.needsAttention ? Theme.stateColor(e.status.state) : Theme.divider).cgColor
     }
