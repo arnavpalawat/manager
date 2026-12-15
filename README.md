@@ -33,6 +33,12 @@ very little CPU, GPU and memory.
   and prompt load the same way they do in Terminal.app.
 - Split any tile right or down as many times as you like, and drag the dividers to resize.
 - Move focus between tiles with the keyboard, swap tiles, or jump straight to tile 1 to 9.
+- **Drag tiles with ⌃⌥ (Control-Option) + drag** anywhere in a tile. Drop it on another tile's
+  center to swap them, on its edge to split it and land on that side, or on the window edge to
+  dock full height or width. A highlight shows exactly where it will land; Esc cancels. Plain
+  drags (select), ⌥-drags (block select) and ⌘-clicks (links) still go to the terminal. Apps
+  using terminal mouse reporting never receive ⌃⌥-clicks, and a global tool that already uses
+  ⌃⌥-drag (such as a window manager) takes the gesture first.
 - A status line under each tile shows its current directory and git branch. It follows
   `cd` within about a second, read straight from the kernel, with no shell integration needed.
 - The status line also shows a **live summary** of what the terminal is doing, such as
@@ -231,6 +237,7 @@ where the channel was used, the `manager/` folder inside the repo's `.git` folde
 | Close pane | ⌘W |
 | Focus pane left / right / up / down | ⌥⌘ ← → ↑ ↓ |
 | Move (swap) pane left / right / up / down | ⇧⌘ ← → ↑ ↓ |
+| Drag a tile to swap, split beside, or dock | ⌃⌥ + drag (Esc cancels) |
 | Focus pane 1–9 | ⌘1 … ⌘9 |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Cut / Copy / Paste / Select all | ⌘X / ⌘C / ⌘V / ⌘A |
