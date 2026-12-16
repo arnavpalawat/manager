@@ -27,6 +27,7 @@ bundle: build
 	cp .build/release/mgr $(APP)/Contents/MacOS/mgr
 	strip -rSTx $(APP)/Contents/MacOS/Manager $(APP)/Contents/MacOS/mgr
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
+	cp Resources/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	codesign --force --sign - $(APP) >/dev/null
 
 run: bundle
