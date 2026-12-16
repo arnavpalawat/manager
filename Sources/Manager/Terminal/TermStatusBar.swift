@@ -17,6 +17,9 @@ final class TermStatusBar: NSView {
         layer?.backgroundColor = Theme.statusBarBackground.cgColor
         for l in [left, right] {
             l.font = .systemFont(ofSize: 10.5)
+            // Labels default to unlimited lines: squeezed by a split, they grew taller than
+            // the bar and spilled into the pane below instead of truncating.
+            l.maximumNumberOfLines = 1
             l.textColor = .secondaryLabelColor
             l.translatesAutoresizingMaskIntoConstraints = false
             l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
