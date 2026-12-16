@@ -74,9 +74,22 @@ final class MainSplitViewController: NSSplitViewController {
         }
     }
 
+    /// Re-root this window: explorer, new terminals and git tracking. Running terminals stay.
     func setSessionRoot(_ path: String) {
         tiles.sessionRoot = path
         explorer.setRoot(path)
         view.window?.title = "Manager — " + (path as NSString).abbreviatingWithTildeInPath
+        onSessionRootChange?(path)
+    }
+
+    /// Set by the app delegate: keeps the toolbar's folder picker in step.
+    var onSessionRootChange: ((String) -> Void)?
+
+    /// Folder picker, then re-root only (the toolbar's "Choose Folder…").
+    @objc func chooseSessionRoot(_ sender: Any?) {
+        chooseFolder { [weak self] path in
+            guard let self, let path else { return }
+            self.setSessionRoot(path)
+        }
     }
 }
