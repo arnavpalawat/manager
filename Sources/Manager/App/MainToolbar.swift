@@ -1,16 +1,18 @@
 import AppKit
 import ManagerKit
 
-/// Window toolbar: the global Claude profile/model dropdown, which every terminal without
-/// its own choice follows.
+/// Window toolbar: the session-folder picker (top left, in place of the title) and the global
+/// Claude profile/model dropdown, which every terminal without its own choice follows.
 @MainActor
 final class MainToolbar: NSObject, NSToolbarDelegate {
     static let modelItem = NSToolbarItem.Identifier("claudeModel")
     static let usageItem = NSToolbarItem.Identifier("claudeUsage")
+    static let rootItem = NSToolbarItem.Identifier("sessionRoot")
 
     let toolbar = NSToolbar(identifier: "ManagerMainToolbar")
     let popup = NSPopUpButton(frame: .zero, pullsDown: false)
     let usageLabel = NSTextField(labelWithString: "")
+    let rootPicker = RootPicker()
     private let coordinator = ModelCoordinator.shared
 
     override init() {
@@ -56,7 +58,7 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.usageItem, Self.modelItem]
+        [Self.rootItem, .flexibleSpace, Self.usageItem, Self.modelItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -65,6 +67,13 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.rootItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Folder"
+            item.paletteLabel = "Session Folder"
+            item.view = rootPicker.popup
+            return item
+        }
         if id == Self.usageItem {
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Usage"
