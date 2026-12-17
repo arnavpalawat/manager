@@ -53,10 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             defer: false
         )
         window.title = "Manager"
+        // The folder picker takes the title's place; the title still names the window in menus.
+        window.titleVisibility = .hidden
         window.delegate = self
         window.appearance = NSAppearance(named: .darkAqua)
         toolbar = MainToolbar()
         window.toolbar = toolbar.toolbar
+        installRootPicker()
         ModelCoordinator.shared.onEditProfiles = { [weak self] in self?.editProfiles() }
         window.toolbarStyle = .unified
         window.contentViewController = mainSplit
@@ -71,6 +74,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             workspaces.showLauncher(over: window)
         }
         if SelfTest.isRequested { SelfTest.run(main: mainSplit, keys: keys) } else if Bench.isRequested { Bench.run(main: mainSplit) }
+    }
+
+    /// Top-left folder picker: re-roots this window without touching running terminals.
+    @MainActor private func installRootPicker() {
+        let picker = toolbar.rootPicker
+        picker.show(root: mainSplit.tiles.sessionRoot)
+        picker.onChoose = { [weak self] path in self?.mainSplit.setSessionRoot(path) }
+        picker.onChooseFolder = { [weak self] in self?.mainSplit.chooseSessionRoot(nil) }
+        picker.recentRoots = { [weak self] in self?.workspaces.list.items.map(\.root) ?? [] }
+        mainSplit.onSessionRootChange = { [weak picker] path in picker?.show(root: path) }
     }
 
     /// "Edit Profiles…" from any model dropdown: one sheet on the main window.

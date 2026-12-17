@@ -20,6 +20,8 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
     private(set) var rootItems: [FileItem] = []
     private(set) var rootPath: String = NSHomeDirectory()
     private var rootGeneration = 0
+    /// Set while a listing is applied, so the reload's own itemWillExpand doesn't list again.
+    private var isApplyingListing = false
 
     /// Serial: listings complete in request order and fast clicking can't fan out threads.
     private let listQueue = DispatchQueue(label: "manager.explorer.list", qos: .userInitiated)
@@ -72,11 +74,15 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
             guard let self, let item, generation == item.generation,
                   self.outline.row(forItem: item) >= 0, self.outline.isItemExpanded(item) else { return }
             item.children = entries.map(FileItem.init)
+            // Reloading an expanded item re-sends itemWillExpand; that is not a new expand.
+            self.isApplyingListing = true
             self.outline.reloadItem(item, reloadChildren: true)
+            self.isApplyingListing = false
         }
     }
 
     private func list(_ dir: String, insideIgnored: Bool, completion: @escaping ([DirEntry]) -> Void) {
+        listingCount += 1
         listQueue.async {
             let entries = DirectoryLister.list(dir, insideIgnored: insideIgnored)
             DispatchQueue.main.async { completion(entries) }
@@ -91,14 +97,27 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
         }
     }
 
+    /// For tests: the outline, to inspect rows and expansion.
+    var outlineForTesting: NSOutlineView { outline }
+    /// For tests: directory listings requested so far.
+    private(set) var listingCount = 0
+
     /// For tests: expand or collapse as a click would.
     func setExpanded(_ item: FileItem, _ expanded: Bool) {
         expanded ? outline.expandItem(item) : outline.collapseItem(item)
     }
 
     @objc private func clicked() {
-        guard let item = outline.item(atRow: outline.clickedRow) as? FileItem else { return }
+        let point = outline.convert(NSApp.currentEvent?.locationInWindow ?? .zero, from: nil)
+        handleClick(row: outline.clickedRow, clickCount: NSApp.currentEvent?.clickCount ?? 1, at: point)
+    }
+
+    /// One toggle per click. The second click of a double-click already toggled on its first,
+    /// and the disclosure arrow expands/collapses by itself; acting on either undoes the click.
+    func handleClick(row: Int, clickCount: Int, at point: NSPoint) {
+        guard clickCount == 1, let item = outline.item(atRow: row) as? FileItem else { return }
         if item.entry.isDirectory {
+            if outline.frameOfOutlineCell(atRow: row).contains(point) { return }
             outline.isItemExpanded(item) ? outline.collapseItem(item) : outline.expandItem(item)
         } else {
             onOpenFile?(item.entry.path)
@@ -125,6 +144,7 @@ final class FileTreeViewController: NSViewController, NSOutlineViewDataSource, N
 
     func outlineViewItemWillExpand(_ notification: Notification) {
         // Re-list on every expand: picks up files created since last time.
+        guard !isApplyingListing else { return }
         if let item = notification.userInfo?["NSObject"] as? FileItem { loadChildren(of: item) }
     }
 

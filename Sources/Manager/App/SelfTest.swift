@@ -76,6 +76,8 @@ enum SelfTest {
             await agentTreeChecks(tiles)
             await modelChecks(tiles)
             await explorerChecks(main.explorer)
+            await explorerClickChecks(main.explorer)
+            await rootPickerChecks(main)
             await editorKeyChecks(main.explorer.viewer, tiles, keys)
 
             let repo = FileManager.default.currentDirectoryPath
