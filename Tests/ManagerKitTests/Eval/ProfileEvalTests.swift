@@ -69,6 +69,13 @@ final class ProfileEvalTests: EvalCase {
         return (up, down, unknown)
     }
 
+    /// What the guardrail is about: the *subagent settings* making built-ins pricier. Choosing a pricier
+    /// orchestrator is a deliberate main-model choice, so each profile is compared with itself minus its
+    /// subagent settings (same orchestrator, subagent inherited, no force).
+    private func reference(_ c: LaunchConfig) -> ClaudeModelSemantics.Models {
+        ClaudeModelSemantics.effective(LaunchConfig(orchestrator: c.orchestrator))
+    }
+
     func testProfileCombinations() {
         let base = ClaudeModelSemantics.effective(ModelProfile.builtInDefault.launchConfig)
         XCTAssertEqual(base.explore, ClaudeModelSemantics.assumedAccountDefault)  // Explore follows a non-Fable parent
@@ -77,7 +84,7 @@ final class ProfileEvalTests: EvalCase {
 
         var silent = 0, warned = 0, falseW = 0, down = 0, excluded = 0
         for c in all {
-            let r = classify(ClaudeModelSemantics.effective(c.cfg), base: base)
+            let r = classify(ClaudeModelSemantics.effective(c.cfg), base: reference(c.cfg))
             let w = ProfileEvalSubject.warning(for: c.profile)
             if r.unknown { excluded += 1 }
             if r.up { if w == nil { silent += 1 } else { warned += 1 } }
@@ -85,21 +92,23 @@ final class ProfileEvalTests: EvalCase {
             if r.down { down += 1 }
         }
         // Determinism / self-consistency invariants.
-        let again = combos().map { classify(ClaudeModelSemantics.effective($0.cfg), base: base).up }
-        XCTAssertEqual(again, all.map { classify(ClaudeModelSemantics.effective($0.cfg), base: base).up })
-        XCTAssertEqual(silent + warned, all.filter { classify(ClaudeModelSemantics.effective($0.cfg), base: base).up }.count)
+        let again = combos().map { classify(ClaudeModelSemantics.effective($0.cfg), base: reference($0.cfg)).up }
+        XCTAssertEqual(again, all.map { classify(ClaudeModelSemantics.effective($0.cfg), base: reference($0.cfg)).up })
+        XCTAssertEqual(silent + warned, all.filter { classify(ClaudeModelSemantics.effective($0.cfg), base: reference($0.cfg)).up }.count)
+        // Only force can move Explore/Plan off the parent's model, so every upgrade must be a forced one.
+        XCTAssertTrue(all.filter { classify(ClaudeModelSemantics.effective($0.cfg), base: reference($0.cfg)).up }.allSatisfy { $0.cfg.forceSubagent })
 
         let lean = ProfileEvalSubject.builtInProfiles().filter { !$0.isDefault }.contains {
-            let r = classify(ClaudeModelSemantics.effective($0.launchConfig), base: base)
+            let r = classify(ClaudeModelSemantics.effective($0.launchConfig), base: reference($0.launchConfig))
             return !r.up && !r.unknown
         }
 
         record("combos.total", Double(all.count), unit: "count", better: .equal, note: "orchestrator x subagent x force combinations enumerated.")
         record("combos.excluded_unknown_tier", Double(excluded), unit: "count", better: .equal, note: "Combos with a fable (unknown price tier) comparison; excluded from upgrade counts.")
-        record("upgrades.silent_upgrade_profiles", Double(silent), unit: "count", better: .lower, truth: 0, note: "Profiles moving Explore or Plan to a pricier tier with no warning.")
+        record("upgrades.silent_upgrade_profiles", Double(silent), unit: "count", better: .lower, truth: 0, note: "Profiles whose subagent settings move Explore or Plan to a pricier tier than the same orchestrator alone, with no warning.")
         record("upgrades.warned_upgrades", Double(warned), unit: "count", better: .higher, note: "Upgrading profiles that do carry a warning.")
         record("upgrades.false_warnings", Double(falseW), unit: "count", better: .lower, truth: 0, note: "Warnings on profiles that upgrade nothing (known tiers).")
-        record("downgrades.downgrade_profiles", Double(down), unit: "count", better: .equal, note: "Informational: profiles making a built-in cheaper; may change prompt results.")
+        record("downgrades.downgrade_profiles", Double(down), unit: "count", better: .equal, note: "Informational: profiles whose subagent settings make a built-in cheaper than the orchestrator alone; may change prompt results.")
         record("lean.lean_profile_available", lean ? 1 : 0, unit: "count", better: .higher, truth: 1, note: "1 if a built-in non-Default profile never upgrades Explore/Plan.")
     }
 }
