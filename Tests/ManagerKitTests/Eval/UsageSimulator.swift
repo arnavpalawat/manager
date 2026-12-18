@@ -23,6 +23,9 @@ enum UsageSim {
         var cacheRead: Int
         var output: Int
         var kind: Kind
+        /// True when the status line never fires for this call (sparse refresh): it still happened
+        /// (cost, request counter and cache totals advance) but no frame is emitted for it.
+        var silent = false
         var processed: Int { input + cacheCreation + cacheRead + output }
         var promptTokens: Int { input + cacheCreation + cacheRead }
         var cost: Double {
@@ -107,6 +110,7 @@ enum UsageSim {
                 case .normal: break
                 }
                 st[c.session] = s
+                if c.silent { continue }
                 let totalIn = c.promptTokens
                 let denom = s.input + s.creation + s.read
                 var pc: [String: Any] = [
@@ -217,6 +221,18 @@ enum UsageSim {
         g.switchModel("switch", to: "claude-sonnet-5-5")
         for i in 0..<4 { g.turn("switch", at: t0 + 300 + Double(i) * 60, new: 1_000, out: 300) }
         out.append(Scenario(name: "model_switch", events: g.events))
+
+        // Sparse refresh: the status line fires only after every 3rd request (e.g. a busy tool loop or a
+        // coalesced watcher). The two calls in between are never seen as snapshots; only the request
+        // counter, cost and cache totals in the next snapshot reveal them.
+        var h = Script(); h.start("sparse")
+        for i in 0..<12 { h.turn("sparse", at: t0 + Double(i) * 45, new: 1_800 + i * 150, out: 350 + i * 25) }
+        let sparse = h.events.enumerated().map { i, e -> Event in
+            guard case .call(var c) = e else { return e }
+            c.silent = i % 3 != 2
+            return .call(c)
+        }
+        out.append(Scenario(name: "sparse", events: sparse))
         return out
     }
 
