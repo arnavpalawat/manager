@@ -119,28 +119,33 @@ public enum Channel {
         return held.filter { live($0.owner) }
     }
 
-    /// Shrinks a batch of events to the shortest list that leaves a reader believing the same
-    /// claim state. Order is kept and posts are never touched. Per author: a later claim replaces
-    /// an earlier claim of the same path (and an earlier release of it); a later release removes
-    /// earlier claims it covers (the release itself stays, since the reader may hold the claim from
-    /// before this batch); a release-all removes all of that author's earlier claims and releases.
+    /// Shrinks a batch of events without changing the claim state a reader ends up believing,
+    /// whatever claims the reader already held before the batch. Posts and releases are never
+    /// removed and order is kept. A claimed path is dropped only when it is superseded: that
+    /// author's next event touching the path is a claim of exactly it, a release covering it, or a
+    /// release-all, and no other author's claim or release touches an overlapping path in between
+    /// (so who held what at each step of `claims`' first-come rule is unchanged).
     public static func collapse(_ events: [ChannelEvent]) -> [ChannelEvent] {
-        var out: [ChannelEvent] = []
-        for e in events {
-            let paths = e.paths ?? []
-            if e.kind != .post {
-                out = out.compactMap { prev in
-                    guard prev.kind != .post, prev.author.isSame(as: e.author) else { return prev }
-                    if e.kind == .release && paths.isEmpty { return nil }
-                    guard let old = prev.paths, !old.isEmpty, !paths.isEmpty else { return prev }
-                    let kept = e.kind == .claim
-                        ? old.filter { !paths.contains($0) }
-                        : old.filter { p in !paths.contains { covers($0, p) } }
-                    guard !kept.isEmpty else { return nil }
-                    var p = prev; p.paths = kept; return p
+        func overlaps(_ a: String, _ b: String) -> Bool { covers(a, b) || covers(b, a) }
+        func superseded(_ path: String, from i: Int) -> Bool {
+            let author = events[i].author
+            for e in events[(i + 1)...] where e.kind != .post {
+                let paths = e.paths ?? []
+                if e.author.isSame(as: author) {
+                    if e.kind == .release && paths.isEmpty { return true }
+                    guard paths.contains(where: { overlaps($0, path) }) else { continue }
+                    return e.kind == .claim ? paths.contains(path) : paths.contains { covers($0, path) }
                 }
+                if paths.contains(where: { overlaps($0, path) }) { return false }
             }
-            out.append(e)
+            return false
+        }
+        var out: [ChannelEvent] = []
+        for (i, e) in events.enumerated() {
+            guard e.kind == .claim, let paths = e.paths, !paths.isEmpty else { out.append(e); continue }
+            let kept = paths.filter { !superseded($0, from: i) }
+            guard !kept.isEmpty else { continue }
+            var k = e; k.paths = kept; out.append(k)
         }
         return out
     }

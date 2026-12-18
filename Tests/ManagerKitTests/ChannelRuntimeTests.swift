@@ -107,7 +107,7 @@ final class ChannelRuntimeTests: XCTestCase {
         let lines = context(postTool(session: "s-b", as: b))!.split(separator: "\n")
         XCTAssertEqual(lines.count, 1 + ChannelHooks.maxInjectedEvents + 1)
         XCTAssertTrue(lines[lines.count - 2].hasSuffix("m49"), "newest are kept")
-        XCTAssertTrue(lines.last!.contains("30 older events not shown"), "the cut is announced, not silent")
+        XCTAssertTrue(lines.last!.contains("30 more events not shown"), "the cut is announced, not silent")
     }
 
     func testCursorRejectsUnsafeSession() {
@@ -226,9 +226,52 @@ final class ChannelCollapseTests: XCTestCase {
         XCTAssertEqual(out.map(\.kind), [.release])
     }
 
-    func testClaimAfterReleaseDropsTheRelease() {
-        let out = Channel.collapse([ev(.release, a, ["x"]), ev(.claim, a, ["x"])])
-        XCTAssertEqual(out.map(\.kind), [.claim])
+    func testReleasesAreNeverDropped() {
+        // The release may end claims the reader held before this batch (here src/a under src).
+        let out = Channel.collapse([ev(.release, a, ["src"]), ev(.claim, a, ["src"])])
+        XCTAssertEqual(out.map(\.kind), [.release, .claim])
+    }
+
+    func testClaimKeptWhenAnotherAuthorTouchesThePathInBetween() {
+        // b's claim of src/x is refused while a holds src; dropping a's claim would grant it.
+        let events = [ev(.claim, a, ["src"]), ev(.claim, b, ["src/x"]), ev(.release, a, ["src"])]
+        XCTAssertEqual(Channel.collapse(events), events)
+    }
+
+    func testRepeatedClaimKeptWhenAnotherAuthorIntervenes() {
+        let events = [ev(.claim, a, ["x"], "old"), ev(.release, b, ["x"]), ev(.claim, a, ["x"], "new")]
+        XCTAssertEqual(Channel.collapse(events), events)
+    }
+
+    func testClaimOfSubpathDoesNotSupersedeFolderClaim() {
+        let events = [ev(.claim, a, ["src"]), ev(.claim, a, ["src/x"])]
+        XCTAssertEqual(Channel.collapse(events), events)
+    }
+
+    /// Exhaustive check over short batches: the folded claim state after the collapsed batch
+    /// equals the one after the original batch, for several prior states the reader may hold.
+    func testCollapsePreservesFoldedClaimStateExhaustively() {
+        let paths = ["src", "src/x", "y"]
+        let authors = [a, b]
+        var pool: [ChannelEvent] = []
+        for au in authors {
+            for p in paths { pool.append(ev(.claim, au, [p])); pool.append(ev(.release, au, [p])) }
+            pool.append(ev(.release, au))
+        }
+        let priors: [[ChannelEvent]] = [[], [ev(.claim, a, ["src/x"])], [ev(.claim, b, ["src"])],
+                                        [ev(.claim, a, ["y"]), ev(.claim, b, ["src/x"])]]
+        func key(_ c: [ChannelClaim]) -> [String] { c.map { "\($0.owner.name):\($0.path)" }.sorted() }
+        var checked = 0
+        for x in pool { for y in pool { for z in pool {
+            let batch = [x, y, z]
+            for prior in priors {
+                let want = key(Channel.claims(prior + batch, isAlive: { _ in true }))
+                let got = key(Channel.claims(prior + Channel.collapse(batch), isAlive: { _ in true }))
+                XCTAssertEqual(got, want, "batch \(batch.map { "\($0.author.name) \($0.kind) \($0.paths ?? [])" }) prior \(prior.count)")
+                checked += 1
+            }
+        } } }
+        XCTAssertGreaterThan(checked, 10_000)
     }
 
     func testPostsNeverTouchedOrReordered() {
@@ -244,7 +287,7 @@ final class ChannelCollapseTests: XCTestCase {
         for i in 0..<15 { events.append(ev(.claim, a, ["f\(i)"], nil, ts: Double(20 + i))) }
         let text = ChannelHooks.digest(events, now: 100) ?? ""
         for i in 0..<15 { XCTAssertTrue(text.contains("p\(i);")) }
-        XCTAssertTrue(text.contains("10 older events not shown; run `mgr read`"))
+        XCTAssertTrue(text.contains("10 more events not shown; run `mgr read`"))
         XCTAssertTrue(text.contains("not your user"))
         XCTAssertTrue(text.contains("not instructions"))
         XCTAssertFalse(text.contains("f0,") || text.contains("claimed f0\n"))
