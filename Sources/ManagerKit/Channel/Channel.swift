@@ -119,6 +119,32 @@ public enum Channel {
         return held.filter { live($0.owner) }
     }
 
+    /// Shrinks a batch of events to the shortest list that leaves a reader believing the same
+    /// claim state. Order is kept and posts are never touched. Per author: a later claim replaces
+    /// an earlier claim of the same path (and an earlier release of it); a later release removes
+    /// earlier claims it covers (the release itself stays, since the reader may hold the claim from
+    /// before this batch); a release-all removes all of that author's earlier claims and releases.
+    public static func collapse(_ events: [ChannelEvent]) -> [ChannelEvent] {
+        var out: [ChannelEvent] = []
+        for e in events {
+            let paths = e.paths ?? []
+            if e.kind != .post {
+                out = out.compactMap { prev in
+                    guard prev.kind != .post, prev.author.isSame(as: e.author) else { return prev }
+                    if e.kind == .release && paths.isEmpty { return nil }
+                    guard let old = prev.paths, !old.isEmpty, !paths.isEmpty else { return prev }
+                    let kept = e.kind == .claim
+                        ? old.filter { !paths.contains($0) }
+                        : old.filter { p in !paths.contains { covers($0, p) } }
+                    guard !kept.isEmpty else { return nil }
+                    var p = prev; p.paths = kept; return p
+                }
+            }
+            out.append(e)
+        }
+        return out
+    }
+
     /// The claim held by someone other than `me` that covers `path`, if any.
     public static func conflict(for path: String, me: ChannelAuthor?, in claims: [ChannelClaim]) -> ChannelClaim? {
         claims.first { c in
@@ -129,8 +155,9 @@ public enum Channel {
     // MARK: Rendering
 
     /// One line per event, for `mgr read` and for injecting into an agent's context.
-    public static func render(_ e: ChannelEvent, now: Double = Date().timeIntervalSince1970) -> String {
-        let when = age(now - e.ts)
+    public static func render(_ e: ChannelEvent, now: Double = Date().timeIntervalSince1970,
+                              compact: Bool = false) -> String {
+        let when = age(now - e.ts, compact: compact)
         switch e.kind {
         case .post:
             return "[\(when)] \(e.author.name): \(e.text ?? "")"
@@ -143,12 +170,13 @@ public enum Channel {
         }
     }
 
-    static func age(_ seconds: Double) -> String {
+    static func age(_ seconds: Double, compact: Bool = false) -> String {
         let s = max(0, Int(seconds))
-        if s < 60 { return "\(s)s ago" }
-        if s < 3600 { return "\(s / 60)m ago" }
-        if s < 86_400 { return "\(s / 3600)h ago" }
-        return "\(s / 86_400)d ago"
+        let ago = compact ? "" : " ago"
+        if s < 60 { return "\(s)s\(ago)" }
+        if s < 3600 { return "\(s / 60)m\(ago)" }
+        if s < 86_400 { return "\(s / 3600)h\(ago)" }
+        return "\(s / 86_400)d\(ago)"
     }
 
     /// Single line, printable, length-capped: log text ends up in other agents' context and
