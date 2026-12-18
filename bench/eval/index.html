@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manager eval viewer</title>
+<style>
+:root{--bg:#fafafa;--fg:#1c1c1e;--muted:#6b6b72;--line:#e2e2e6;--card:#fff;--bar:#8e8ea0;--truth:#1c1c1e;--good:#1a7f37;--bad:#c62828;--same:#6b6b72;--accent:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#ececf0;--muted:#9a9aa5;--line:#2b2b31;--card:#1c1c20;--bar:#7d7d92;--truth:#ececf0;--good:#4cc26b;--bad:#ff6b6b;--same:#9a9aa5;--accent:#6ea0ff}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px}
+.muted{color:var(--muted)}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;background:var(--card);margin:12px 0}
+#drop.over{border-color:var(--accent)}
+button,label.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer;display:inline-block}
+input[type=file]{display:none}
+#msg{color:var(--bad);margin:6px 0;white-space:pre-wrap}
+.summary{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin:12px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.card b{display:block;margin-bottom:2px}
+.i{color:var(--good)}.r{color:var(--bad)}.s{color:var(--same)}
+.wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+table{border-collapse:collapse;width:100%;min-width:560px}
+th,td{padding:6px 8px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+th{font-size:12px;color:var(--muted);font-weight:600}
+tr:last-child td{border-bottom:0}
+td.num{font-variant-numeric:tabular-nums}
+.name{font-weight:600;word-break:break-word}.note{font-size:12px;color:var(--muted);margin-top:2px}
+.val{display:block}
+.track{position:relative;height:6px;background:var(--line);border-radius:3px;margin-top:4px;min-width:60px}
+.fill{position:absolute;left:0;top:0;bottom:0;background:var(--bar);border-radius:3px}
+.tick{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--truth)}
+.v-improved{color:var(--good);font-weight:600}.v-regressed{color:var(--bad);font-weight:600}.v-same{color:var(--same)}
+.legend{font-size:12px;color:var(--muted)}
+@media (max-width:600px){body{padding:16px 16px}th,td{padding:5px 6px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Manager eval viewer</h1>
+<div class="muted">Load the JSON files from two or more <code>build/eval/&lt;label&gt;/</code> folders. Nothing leaves your browser.</div>
+<div id="drop">
+  <div>Drop JSON files or folders here</div>
+  <p><label class="btn">Choose files<input id="pick" type="file" accept=".json,application/json" multiple></label>
+  <button id="reset" type="button">Reset</button></p>
+  <div class="legend">Bars are scaled within each row; the vertical tick marks ground truth.</div>
+</div>
+<div id="msg" role="alert"></div>
+<div id="out"></div>
+</main>
+<script>
+"use strict";
+/* ---- pure logic (exercised by node in validation) ---- */
+function parseReport(text, fname) {
+  var r;
+  try { r = JSON.parse(text); } catch (e) { throw new Error(fname + ": invalid JSON"); }
+  if (!r || typeof r.suite !== "string" || !Array.isArray(r.metrics))
+    throw new Error(fname + ": not an EvalSuiteReport (needs suite and metrics)");
+  var metrics = [];
+  r.metrics.forEach(function (m) {
+    if (m && typeof m.name === "string" && typeof m.value === "number" && isFinite(m.value))
+      metrics.push({ name: m.name, value: m.value, unit: String(m.unit == null ? "" : m.unit),
+        better: m.better === "higher" || m.better === "equal" ? m.better : "lower",
+        truth: typeof m.truth === "number" && isFinite(m.truth) ? m.truth : null,
+        note: typeof m.note === "string" ? m.note : "" });
+  });
+  return { label: String(r.label == null ? "unlabeled" : r.label), commit: r.commit ? String(r.commit) : "",
+           suite: r.suite, metrics: metrics };
+}
+function verdict(m, first, last) {
+  if (first == null || last == null) return "n/a";
+  var eps = 1e-9 * Math.max(1, Math.abs(first), Math.abs(last));
+  if (m.better === "equal") {
+    if (m.truth == null) return Math.abs(last - first) <= eps ? "same" : "n/a";
+    var a = Math.abs(first - m.truth), b = Math.abs(last - m.truth);
+    return Math.abs(a - b) <= eps ? "same" : (b < a ? "improved" : "regressed");
+  }
+  var d = last - first;
+  if (Math.abs(d) <= eps) return "same";
+  return (m.better === "higher") === (d > 0) ? "improved" : "regressed";
+}
+function buildModel(reports) {
+  var labels = [], commits = {}, suites = {}, order = [];
+  reports.forEach(function (r) {
+    if (labels.indexOf(r.label) < 0) labels.push(r.label);
+    if (r.commit) commits[r.label] = r.commit;
+    if (!suites[r.suite]) { suites[r.suite] = { name: r.suite, rows: {}, rowOrder: [] }; order.push(r.suite); }
+    var s = suites[r.suite];
+    r.metrics.forEach(function (m) {
+      var row = s.rows[m.name];
+      if (!row) { row = s.rows[m.name] = { name: m.name, unit: m.unit, better: m.better, truth: m.truth, note: m.note, values: {} }; s.rowOrder.push(m.name); }
+      if (row.truth == null && m.truth != null) row.truth = m.truth;
+      if (!row.note && m.note) row.note = m.note;
+      row.values[r.label] = m.value;
+    });
+  });
+  var counts = {};
+  var out = order.slice().sort().map(function (n) {
+    var s = suites[n], c = { improved: 0, regressed: 0, same: 0 };
+    var rows = s.rowOrder.slice().sort().map(function (k) {
+      var row = s.rows[k], f = row.values[labels[0]], l = row.values[labels[labels.length - 1]];
+      row.first = f == null ? null : f; row.last = l == null ? null : l;
+      row.delta = labels.length > 1 && f != null && l != null ? l - f : null;
+      row.verdict = labels.length > 1 ? verdict(row, f, l) : "n/a";
+      if (c[row.verdict] != null) c[row.verdict]++;
+      return row;
+    });
+    return { name: n, rows: rows, counts: c };
+  });
+  return { labels: labels, commits: commits, suites: out };
+}
+function fmt(v) {
+  if (v == null) return "—";
+  if (v === Math.round(v) && Math.abs(v) < 1e15) return String(v);
+  return Number(v.toPrecision(4)).toString();
+}
+function fmtDelta(d) { return d == null ? "—" : (d > 0 ? "+" : "") + fmt(d); }
+
+/* ---- DOM (browser only) ---- */
+if (typeof document !== "undefined") (function () {
+  var reports = [], msgs = [];
+  var $ = function (id) { return document.getElementById(id); };
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function render() {
+    $("msg").textContent = msgs.join("\n");
+    var out = $("out"); out.textContent = "";
+    if (!reports.length) return;
+    var model = buildModel(reports);
+    if (model.labels.length < 2) out.appendChild(el("p", "muted", "Only one label loaded (" + model.labels[0] + "). Load a second folder to see deltas."));
+    var sum = el("div", "summary");
+    model.suites.forEach(function (s) {
+      var c = el("div", "card"); c.appendChild(el("b", null, s.name));
+      c.appendChild(el("span", "i", s.counts.improved + " improved")); c.appendChild(document.createTextNode(" · "));
+      c.appendChild(el("span", "r", s.counts.regressed + " regressed")); c.appendChild(document.createTextNode(" · "));
+      c.appendChild(el("span", "s", s.counts.same + " same")); sum.appendChild(c);
+    });
+    out.appendChild(sum);
+    model.suites.forEach(function (s) {
+      out.appendChild(el("h2", null, s.name));
+      var wrap = el("div", "wrap"), t = el("table"), hr = el("tr");
+      ["Metric", "Unit", "Truth"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+      model.labels.forEach(function (l) { hr.appendChild(el("th", null, l + (model.commits[l] ? " @" + model.commits[l] : ""))); });
+      hr.appendChild(el("th", null, "Δ last−first")); hr.appendChild(el("th", null, "Verdict"));
+      var th = el("thead"); th.appendChild(hr); t.appendChild(th);
+      var tb = el("tbody");
+      s.rows.forEach(function (row) {
+        var tr = el("tr"); if (row.note) tr.title = row.note;
+        var c0 = el("td"); c0.appendChild(el("div", "name", row.name));
+        if (row.note) c0.appendChild(el("div", "note", row.note));
+        tr.appendChild(c0);
+        tr.appendChild(el("td", null, row.unit));
+        tr.appendChild(el("td", "num", fmt(row.truth)));
+        var nums = [];
+        model.labels.forEach(function (l) { if (row.values[l] != null) nums.push(Math.abs(row.values[l])); });
+        if (row.truth != null) nums.push(Math.abs(row.truth));
+        var max = Math.max.apply(null, nums.concat([0])) || 1;
+        model.labels.forEach(function (l) {
+          var v = row.values[l], td = el("td", "num"); td.appendChild(el("span", "val", fmt(v)));
+          if (v != null) {
+            var tr2 = el("div", "track"), f = el("div", "fill");
+            f.style.width = Math.min(100, Math.abs(v) / max * 100) + "%"; tr2.appendChild(f);
+            if (row.truth != null) { var k = el("div", "tick"); k.style.left = "calc(" + Math.min(100, Math.abs(row.truth) / max * 100) + "% - 1px)"; tr2.appendChild(k); }
+            td.appendChild(tr2);
+          }
+          tr.appendChild(td);
+        });
+        tr.appendChild(el("td", "num", fmtDelta(row.delta)));
+        var vd = row.verdict === "n/a" ? "—" : row.verdict;
+        tr.appendChild(el("td", "v-" + (row.verdict === "n/a" ? "same" : row.verdict), vd));
+        tb.appendChild(tr);
+      });
+      t.appendChild(tb); wrap.appendChild(t); out.appendChild(wrap);
+    });
+  }
+  function addTexts(items) {
+    return Promise.all(items.map(function (it) {
+      return it.file.text().then(function (txt) { try { reports.push(parseReport(txt, it.name)); } catch (e) { msgs.push(e.message); } },
+        function () { msgs.push(it.name + ": unreadable"); });
+    })).then(render);
+  }
+  function fromFiles(files) {
+    var a = Array.prototype.slice.call(files).filter(function (f) { return /\.json$/i.test(f.name); });
+    return addTexts(a.map(function (f) { return { file: f, name: f.webkitRelativePath || f.name }; }));
+  }
+  function walk(entry, acc) {
+    if (entry.isFile) return new Promise(function (res) { entry.file(function (f) { if (/\.json$/i.test(f.name)) acc.push({ file: f, name: entry.fullPath }); res(); }, function () { res(); }); });
+    if (!entry.isDirectory) return Promise.resolve();
+    var rd = entry.createReader(), all = [];
+    return new Promise(function (res) {
+      (function more() { rd.readEntries(function (b) { if (!b.length) res(); else { all = all.concat(Array.prototype.slice.call(b)); more(); } }, function () { res(); }); })();
+    }).then(function () { return all.reduce(function (p, e) { return p.then(function () { return walk(e, acc); }); }, Promise.resolve()); });
+  }
+  $("pick").addEventListener("change", function (e) { fromFiles(e.target.files); e.target.value = ""; });
+  $("reset").addEventListener("click", function () { reports = []; msgs = []; render(); });
+  var d = $("drop");
+  ["dragenter", "dragover"].forEach(function (n) { d.addEventListener(n, function (e) { e.preventDefault(); d.classList.add("over"); }); });
+  ["dragleave", "drop"].forEach(function (n) { d.addEventListener(n, function (e) { e.preventDefault(); d.classList.remove("over"); }); });
+  d.addEventListener("drop", function (e) {
+    var items = e.dataTransfer.items, entries = [];
+    if (items && items.length && items[0].webkitGetAsEntry) {
+      for (var i = 0; i < items.length; i++) { var en = items[i].webkitGetAsEntry(); if (en) entries.push(en); }
+      var acc = [];
+      entries.reduce(function (p, en) { return p.then(function () { return walk(en, acc); }); }, Promise.resolve()).then(function () { return addTexts(acc); });
+    } else fromFiles(e.dataTransfer.files);
+  });
+})();
+if (typeof module !== "undefined") module.exports = { parseReport: parseReport, buildModel: buildModel, verdict: verdict };
+</script>
+</body>
+</html>
