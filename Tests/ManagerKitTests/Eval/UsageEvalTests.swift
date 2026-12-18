@@ -12,19 +12,21 @@ struct UsageReport {
 }
 
 /// Adapter to the code under test. The ONLY place to update when the feature lands.
-/// Baseline: feeds each status JSON through today's StatusSnapshot.parse + UsageLedger.record.
-/// Cache hit ratio and context fill are not reported today, so they are nil.
+/// Feeds each status JSON through StatusSnapshot.parse + UsageLedger.record. Tokens and cache hit
+/// ratio come from the ledger (per-request counting); context fill from the newest snapshot that has one.
 enum UsageEvalSubject {
     static let utc: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }()
 
     static func report(frames: [UsageSim.Frame]) -> (UsageReport, parsedAll: Bool) {
         var ledger = UsageLedger()
         var ok = true
+        var fill: Double?
         for f in frames {
             guard let s = StatusSnapshot.parse(f.data) else { ok = false; continue }
             ledger.record(s, now: Date(timeIntervalSince1970: f.time), calendar: utc)
+            if let p = s.contextFillPercent { fill = p }
         }
-        return (UsageReport(tokens: ledger.tokens, costUSD: ledger.costUSD, cacheHitRatio: nil, contextFillPercent: nil), ok)
+        return (UsageReport(tokens: ledger.tokens, costUSD: ledger.costUSD, cacheHitRatio: ledger.cacheHitRatio, contextFillPercent: fill), ok)
     }
 }
 
