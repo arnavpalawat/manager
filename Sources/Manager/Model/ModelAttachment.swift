@@ -33,6 +33,8 @@ final class ModelAttachment: NSObject {
     /// The main model the running session is believed to be on: what was last typed into it, or
     /// the launch file's model when no session runs. A change back to it types nothing.
     private(set) var live: ModelChoice
+    /// The claude process group `live` was last confirmed for; a different one means a restart.
+    private var liveSession: pid_t?
     /// A costly switch waiting for the user's answer, with its marginal token cost.
     private(set) var asking: (target: ModelChoice, cost: ModelSwitchCost)?
     let askLabel = NSTextField(labelWithString: "")
@@ -138,6 +140,7 @@ final class ModelAttachment: NSObject {
     private func apply() {
         let config = coordinator.launchConfig(for: selection)
         guard config != applied else { return }
+        syncLiveToSession() // before `applied` moves: it is what a restarted session launched with
         applied = config
         coordinator.writeLaunchFile(config, for: paneID)
         routeMainModel()
@@ -166,8 +169,22 @@ final class ModelAttachment: NSObject {
     /// The session ended (or none runs): the launch file is what the next one reads.
     private func sessionGone() {
         live = applied.orchestrator
+        liveSession = nil
         setPending(nil)
         setAsking(nil)
+    }
+
+    /// If the foreground claude is a different process than the one `live` was tracked for (it
+    /// restarted, e.g. after "On next launch"), it started from the launch file: `live` becomes
+    /// `applied`'s model. Returns true when a restart was detected.
+    @discardableResult
+    private func syncLiveToSession() -> Bool {
+        guard claudeState() == .foreground, let pid = pane?.busy.probe() else { return false }
+        let r = ModelSwitchPlan.reconcileLive(live: live, recorded: liveSession, current: pid,
+                                              launchModel: applied.orchestrator)
+        live = r.live
+        liveSession = pid
+        return r.changed
     }
 
     private func setAsking(_ a: (target: ModelChoice, cost: ModelSwitchCost)?) {
@@ -179,6 +196,9 @@ final class ModelAttachment: NSObject {
         guard let a = asking else { return }
         defer { pane?.focusContent() }
         setAsking(nil)
+        // A restarted session already launched on the file's model, and the ask's cost was
+        // measured on the old one: nothing to switch.
+        if syncLiveToSession() { return }
         // Typed only once the prompt classifies as ready, like any live switch.
         guard claudeState() != .absent else { return sessionGone() }
         queueLiveSwitch(a.target)

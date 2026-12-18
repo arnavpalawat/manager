@@ -75,6 +75,16 @@ extension ModelSwitchPlan {
         return false
     }
 
+    /// The model a running session is on, given which session it is. `recorded` is the process
+    /// group `live` was tracked for. A different (or first-seen) one means the session restarted
+    /// and read its launch file, so `live` is what that file held (`launchModel`), not what was
+    /// last typed into the old session. `changed` is true only for a restart seen after tracking began.
+    public static func reconcileLive(live: ModelChoice, recorded: Int32?, current: Int32,
+                                     launchModel: ModelChoice) -> (live: ModelChoice, changed: Bool) {
+        guard let recorded, recorded != current else { return (live, false) }
+        return (launchModel, true)
+    }
+
     public static func decide(live: ModelChoice, target: ModelChoice, contextTokens: Int?, warmth: CacheWarmth) -> Decision {
         guard typesLiveSwitch(from: live, to: target) else { return .none }
         let cost = ModelSwitchCost.assess(contextTokens: contextTokens, warmth: warmth, from: live, to: target)

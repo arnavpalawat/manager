@@ -66,3 +66,19 @@ final class ModelSwitchCostTests: XCTestCase {
         XCTAssertEqual(ModelSwitchPlan.decide(live: opus, target: .named("bad name"), contextTokens: 200_000, warmth: .warm), .none)
     }
 }
+
+final class ReconcileLiveTests: XCTestCase {
+    private let opus = ModelChoice.named("opus"), sonnet = ModelChoice.named("sonnet")
+    func testSameSessionKeepsLive() {
+        let r = ModelSwitchPlan.reconcileLive(live: sonnet, recorded: 10, current: 10, launchModel: opus)
+        XCTAssertEqual(r.live, sonnet); XCTAssertFalse(r.changed)
+    }
+    func testRestartedSessionTakesLaunchModel() {
+        let r = ModelSwitchPlan.reconcileLive(live: sonnet, recorded: 10, current: 11, launchModel: opus)
+        XCTAssertEqual(r.live, opus); XCTAssertTrue(r.changed)
+    }
+    func testFirstSightingKeepsLive() {
+        let r = ModelSwitchPlan.reconcileLive(live: sonnet, recorded: nil, current: 11, launchModel: opus)
+        XCTAssertEqual(r.live, sonnet); XCTAssertFalse(r.changed)
+    }
+}
