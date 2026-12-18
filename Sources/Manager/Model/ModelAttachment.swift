@@ -9,6 +9,12 @@ import SwiftTerm
 /// shows the idle input box (never a dialog, where Enter would confirm an option), the user
 /// hasn't typed for a moment, and Claude isn't mid-turn. A draft is stashed with Ctrl+S
 /// first and Claude Code restores it. Otherwise the switch stays queued and is retried.
+///
+/// Prompt caches are per model, so a live switch makes the next request re-read the whole
+/// context. When the pane's last status snapshot says that is >= 50k tokens on a warm cache,
+/// the switch is not typed: the pane shows "Switch now (re-reads ~Nk tokens)" / "On next launch"
+/// in its status bar and waits for the user. With a global change each affected pane asks on
+/// its own, with its own number. No snapshot yet means no ask (typed as before).
 @MainActor
 final class ModelAttachment: NSObject {
     let paneID: PaneID
@@ -24,6 +30,14 @@ final class ModelAttachment: NSObject {
     var lastUserInput: CFAbsoluteTime = 0
     /// The config last written to this terminal's launch file.
     private(set) var applied: LaunchConfig
+    /// The main model the running session is believed to be on: what was last typed into it, or
+    /// the launch file's model when no session runs. A change back to it types nothing.
+    private(set) var live: ModelChoice
+    /// A costly switch waiting for the user's answer, with its marginal token cost.
+    private(set) var asking: (target: ModelChoice, cost: ModelSwitchCost)?
+    let askLabel = NSTextField(labelWithString: "")
+    let switchNowButton = NSButton(title: "", target: nil, action: nil)
+    let nextLaunchButton = NSButton(title: "On next launch", target: nil, action: nil)
 
     /// Writes to this terminal's PTY. Set by TermPane; the self-test may replace it.
     var sendToTerminal: ((String) -> Void)?
@@ -35,9 +49,10 @@ final class ModelAttachment: NSObject {
     init(pane: TermPane) {
         self.pane = pane
         paneID = pane.paneID
-        view = NSStackView(views: [queuedLabel, popup])
+        view = NSStackView(views: [askLabel, switchNowButton, nextLaunchButton, queuedLabel, popup])
         // The terminal was spawned with the global config (see ModelCoordinator.sessionEnvironment).
         applied = coordinator.launchConfig(for: coordinator.global)
+        live = applied.orchestrator
         super.init()
 
         let font = NSFont.systemFont(ofSize: 10.5)
@@ -50,6 +65,19 @@ final class ModelAttachment: NSObject {
         queuedLabel.textColor = Theme.gitModified
         queuedLabel.isHidden = true
         queuedLabel.toolTip = "Claude is busy or showing a dialog; the switch is typed once its prompt is idle."
+        askLabel.font = font
+        askLabel.textColor = Theme.gitModified
+        askLabel.stringValue = "Switching model:"
+        for b in [switchNowButton, nextLaunchButton] {
+            b.controlSize = .mini
+            b.font = font
+            b.bezelStyle = .inline
+            b.target = self
+            b.isHidden = true
+        }
+        askLabel.isHidden = true
+        switchNowButton.action = #selector(switchNow)
+        nextLaunchButton.action = #selector(onNextLaunch)
         view.orientation = .horizontal
         view.spacing = 6
         rebuildMenu()
@@ -58,6 +86,7 @@ final class ModelAttachment: NSObject {
 
     func stop() {
         pending = nil
+        asking = nil
         sendToTerminal = nil
         coordinator.unregister(paneID)
         refreshUI()
@@ -109,17 +138,69 @@ final class ModelAttachment: NSObject {
     private func apply() {
         let config = coordinator.launchConfig(for: selection)
         guard config != applied else { return }
-        let mainChanged = config.orchestrator != applied.orchestrator
         applied = config
         coordinator.writeLaunchFile(config, for: paneID)
-        if mainChanged { queueLiveSwitch(config.orchestrator) }
+        routeMainModel()
         refreshUI()
+    }
+
+    /// Decide what the (possibly new) main model means for a running session. Subagent/fallback
+    /// changes leave it equal to `live` and so type nothing.
+    private func routeMainModel() {
+        let target = applied.orchestrator
+        // No session running: the launch file already covers the next `claude`.
+        guard claudeState() != .absent else { return sessionGone() }
+        let snap = coordinator.usage?.paneCache[paneID]
+        let decision = ModelSwitchPlan.decide(live: live, target: target, contextTokens: snap?.contextTokens,
+                                              warmth: CacheWarmth(snap?.cache, now: Date()))
+        switch decision {
+        case .none:
+            setPending(nil); setAsking(nil)
+        case .type:
+            setAsking(nil); queueLiveSwitch(target)
+        case .ask(let cost):
+            setPending(nil); setAsking((target, cost))
+        }
+    }
+
+    /// The session ended (or none runs): the launch file is what the next one reads.
+    private func sessionGone() {
+        live = applied.orchestrator
+        setPending(nil)
+        setAsking(nil)
+    }
+
+    private func setAsking(_ a: (target: ModelChoice, cost: ModelSwitchCost)?) {
+        asking = a
+        refreshUI()
+    }
+
+    @objc private func switchNow() {
+        guard let a = asking else { return }
+        defer { pane?.focusContent() }
+        setAsking(nil)
+        // Typed only once the prompt classifies as ready, like any live switch.
+        guard claudeState() != .absent else { return sessionGone() }
+        queueLiveSwitch(a.target)
+    }
+
+    /// Keep the launch file's choice (already written) and leave the running session alone.
+    @objc private func onNextLaunch() {
+        defer { pane?.focusContent() }
+        setAsking(nil)
     }
 
     private func refreshUI() {
         coordinator.writeStatus(for: self)
         ModelMenu.select(override, in: popup)
         queuedLabel.isHidden = pending == nil
+        askLabel.isHidden = asking == nil
+        switchNowButton.isHidden = asking == nil
+        nextLaunchButton.isHidden = asking == nil
+        if let a = asking {
+            askLabel.stringValue = "Switch to \(a.target.displayName)?"
+            switchNowButton.title = "Switch now (\(a.cost.message ?? "re-reads context"))"
+        }
         let summary: String
         if case .profile(let id) = selection, let p = coordinator.profiles.profile(id) {
             summary = ModelMenu.summary(p)
@@ -147,8 +228,6 @@ final class ModelAttachment: NSObject {
     }
 
     private func queueLiveSwitch(_ choice: ModelChoice) {
-        // No session running: the launch file already covers the next `claude`.
-        guard claudeState() != .absent else { return setPending(nil) }
         setPending(choice)
         tryPendingSwitch()
         if pending != nil { coordinator.schedulePendingChecks() }
@@ -163,7 +242,7 @@ final class ModelAttachment: NSObject {
     func tryPendingSwitch() {
         guard let choice = pending, let pane else { return }
         switch claudeState() {
-        case .absent: return setPending(nil)      // session ended; the launch file covers the next one
+        case .absent: return sessionGone()         // session ended; the launch file covers the next one
         case .background: return                   // e.g. suspended with ^Z: wait for it to return
         case .foreground: break
         }
@@ -176,6 +255,7 @@ final class ModelAttachment: NSObject {
             setPending(nil)
         case .send(let chunks):
             setPending(nil)
+            live = choice
             TermPane.sendChunks(chunks) { [weak self] in self?.sendToTerminal?($0) }
         }
     }

@@ -18,6 +18,8 @@ final class UsageMonitor {
     private var seen: [String: Date] = [:]   // file path → last processed mtime
     /// Per pane: "ctx 62% · cache 91%" from its newest snapshot (absent until Claude has responded).
     private(set) var paneText: [PaneID: String] = [:]
+    /// Per pane: context size and prompt-cache state from its newest snapshot, for costing a model switch.
+    private(set) var paneCache: [PaneID: (contextTokens: Int?, cache: StatusSnapshot.PromptCache?)] = [:]
     private var scanScheduled = false
 
     init(directory: URL) {
@@ -70,11 +72,15 @@ final class UsageMonitor {
             guard let data = fm.contents(atPath: path), data.count < 256 << 10,
                   let snap = StatusSnapshot.parse(data) else { continue }
             ledger.record(snap, now: Date())
-            if let pane = Self.pane(fromFile: name) { paneText[pane] = snap.paneText }
+            if let pane = Self.pane(fromFile: name) {
+                paneText[pane] = snap.paneText
+                paneCache[pane] = (snap.lastCall?.promptTokens, snap.promptCache)
+            }
             changed = true
         }
         seen = seen.filter { fm.fileExists(atPath: $0.key) }
         paneText = paneText.filter { fm.fileExists(atPath: directory.appendingPathComponent($0.key.uuidString + ".usage.json").path) }
+        paneCache = paneCache.filter { fm.fileExists(atPath: directory.appendingPathComponent($0.key.uuidString + ".usage.json").path) }
         if changed { persistAndNotify() }
     }
 
