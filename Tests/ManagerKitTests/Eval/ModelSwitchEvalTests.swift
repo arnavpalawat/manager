@@ -5,33 +5,24 @@ import XCTest
 ///
 /// The ONLY place to update when the feature lands.
 ///
-/// Baseline: today's behaviour (Sources/Manager/Model/ModelAttachment.apply). A dropdown change
-/// types a live `/model ...` into a running, idle Claude session only when the resolved
-/// *orchestrator* ModelChoice differs (`config.orchestrator != applied.orchestrator`); the
-/// subagent/fallback parts only rewrite the launch file. The typed text comes from
-/// `ModelSwitchPlan.step(for:state:secondsSinceUserInput:)` (empty input box, user quiet).
-/// Manager does not look at context size or cache warmth, and shows no warning.
+/// Now: ManagerKit's `ModelSwitchPlan.typesLiveSwitch` (the same function ModelAttachment uses) and
+/// `ModelSwitchPlan.decide` / `ModelSwitchCost` (warn at >= 50k marginal tokens on a warm cache).
+/// Baseline was: always type on a main-model change, never warn.
 enum ModelSwitchEvalSubject {
-    /// Whether today's code types a live `/model` into an idle session for this transition.
+    /// Whether the code types a live `/model` into an idle session for this transition.
     static func typesLiveSwitch(from: ModelChoice, to: ModelChoice) -> Bool {
-        // Mirrors ModelAttachment.apply(): the resolved LaunchConfig's orchestrator is compared.
-        let set = ProfileSet()
-        func orchestrator(_ c: ModelChoice) -> ModelChoice {
-            switch c {
-            case .inherit: return set.resolve(.default).orchestrator
-            case .named(let n): return set.resolve(.model(n)).orchestrator
-            }
-        }
-        guard orchestrator(from) != orchestrator(to) else { return false }
-        let step = ModelSwitchPlan.step(for: orchestrator(to), state: .ready(hasDraft: false, hasStash: false),
-                                        secondsSinceUserInput: 60)
-        if case .send = step { return true }
-        return false
+        ModelSwitchPlan.typesLiveSwitch(from: from, to: to)
     }
 
-    /// Warning shown to the user before a costly switch. Feature not built: baseline returns nil.
+    /// Warning shown to the user before a costly switch.
     static func warning(contextTokens: Int, cacheWarm: Bool, from: ModelChoice, to: ModelChoice) -> String? {
-        nil
+        guard ModelSwitchPlan.typesLiveSwitch(from: from, to: to) else { return nil }
+        return ModelSwitchCost.assess(contextTokens: contextTokens, warmth: cacheWarm ? .warm : .cold, from: from, to: to).message
+    }
+
+    /// What the app does when a dropdown change arrives for a session currently on `live`.
+    static func decision(live: ModelChoice, target: ModelChoice, contextTokens: Int, cacheWarm: Bool) -> ModelSwitchPlan.Decision {
+        ModelSwitchPlan.decide(live: live, target: target, contextTokens: contextTokens, warmth: cacheWarm ? .warm : .cold)
     }
 }
 
@@ -102,22 +93,40 @@ final class ModelSwitchEvalTests: EvalCase {
         let ctx = 150_000
         let start = ModelChoice.named("sonnet")
         let steps: [ModelChoice] = [.named("opus"), .named("haiku"), .named("opus"), .named("sonnet")]
-        var current = start
+        // The running session stays on `live` until something is typed. A warned switch is only
+        // asked about, and here the user declines each one (it is their choice; they fiddle back to start).
+        var live = start
         var typed = 0, warned = 0
         for s in steps {
-            if ModelSwitchEvalSubject.typesLiveSwitch(from: current, to: s) { typed += 1 }
-            if ModelSwitchEvalSubject.warning(contextTokens: ctx, cacheWarm: true, from: current, to: s) != nil { warned += 1 }
-            current = s
+            switch ModelSwitchEvalSubject.decision(live: live, target: s, contextTokens: ctx, cacheWarm: true) {
+            case .type: typed += 1; live = s
+            case .ask: warned += 1
+            case .none: break
+            }
         }
-        XCTAssertEqual(current, start)
+        XCTAssertEqual(live, start)
         XCTAssertLessThanOrEqual(typed, steps.count)
 
         record("fiddle.cache_busts", Double(typed), unit: "count", better: .lower, truth: 0,
-               note: "Live /model switches typed while fiddling 4 times in a 150k warm session (no request between; final model == start).")
+               note: "Live /model switches typed while fiddling 4 times in a 150k warm session (no request between; final model == start). Warned switches count as typed only if the user accepts; here they decline.")
         record("fiddle.tokens_exposed", Double(typed * ctx), unit: "tokens", better: .lower, truth: 0,
                note: "Tokens re-written to cache if each typed switch were followed by a request; truth is 0 since the final model equals the cached one.")
         record("fiddle.warnings_shown", Double(warned), unit: "count", better: .higher,
-               note: "Warnings shown across the 4 changes.")
+               note: "Warnings shown across the 4 changes (the last returns to the live model, so nothing is asked).")
+    }
+
+    /// Weakness probe: with no cache data (older Claude Code) a switch is assumed warm, so a cold
+    /// cache still gets warned about. Counts those over-warnings.
+    func testUnknownWarmthOverWarns() {
+        var overWarned = 0
+        for ctx in Self.contexts {
+            for t in Self.transitions where t.modelDiffers {
+                let d = ModelSwitchPlan.decide(live: t.from, target: t.to, contextTokens: ctx, warmth: .unknown)
+                if case .ask = d { overWarned += 1 }
+            }
+        }
+        record("matrix.unknown_warmth_warnings", Double(overWarned), unit: "count", better: .lower, truth: 0,
+               note: "Warnings shown when prompt_cache data is missing (cache state unknown, truth may be cold). 3 differing transitions x contexts >= 50k.")
     }
 
     func testDeterministic() {
