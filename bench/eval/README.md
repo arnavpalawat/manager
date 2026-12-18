@@ -4,10 +4,10 @@ Eval tests *measure* how far Manager's behaviour is from ground truth, so the sa
 
 ## Suites
 
-- **Usage** - compares the token and cost figures Manager reports (ledger totals, per-session and per-model aggregates) against ground truth derived from the source transcripts or fixtures. Measures accounting error, not speed.
-- **ModelSwitch** - measures what changing the active model mid-session does to the context sent and the usage attributed: tokens re-sent, attribution to the right model, and anything dropped or double counted.
-- **Channel** - measures the information and size of the channel/context payloads Manager injects into a model's context, so reductions in tokens can be checked against any loss of information.
-- **Profile** - measures how per-profile settings are applied (which settings reach the session, and the context cost of the profile) against the profile's declared configuration.
+- **Usage** replays simulated Claude Code status-line output through Manager's usage ledger. It compares the reported tokens, cost, cache hit rate and context fill with what the simulated requests actually processed. Scenarios cover steady work, an idle cold cache, `/compact`, `/clear`, concurrent sessions, a day boundary, a model switch, and a status line that refreshes only every third request.
+- **ModelSwitch** counts the context a live `/model` switch makes Claude re-read uncached, across context sizes, cache states and transitions. It checks which costly switches go through unwarned, and whether cheap ones are warned about needlessly.
+- **Channel** runs scripted channel traffic through the PostToolUse hook. It measures the injected text, and its carry cost (tokens × later tool calls, since injected text stays in context). It checks that posts are delivered and that the agent's picture of active claims matches the truth.
+- **Profile** checks every main model × subagent model × force combination. It finds the ones whose subagent settings move Claude Code's built-in Explore and Plan agents onto a pricier model, and whether Manager warns about them.
 
 ## Rules
 

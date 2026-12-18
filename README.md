@@ -172,6 +172,37 @@ Manager with `MANAGER_SHELL_INTEGRATION=0`.
   never typed into a terminal whose `claude` has already exited.
 - Clicking the orchestrator focuses the terminal it runs in.
 
+### Claude models and usage
+- **Model dropdowns:** one in the toolbar for all terminals, and one per terminal that
+  overrides it. Each offers plain models (Fable, Opus, Sonnet, Haiku) and your profiles.
+  `claude` typed in a Manager terminal starts with that terminal's choice; flags you pass
+  yourself win.
+- **Profiles** (**Edit Profiles…** in any dropdown) set the main model, the subagent model,
+  whether to force it on every subagent, and a fallback chain. Subagent and fallback
+  settings apply from the next launch.
+  - **Force warning:** with *Force for all subagents* on, Claude Code also runs its
+    built-in Explore and Plan agents on the subagent model. When that is pricier than the
+    main model would use, the editor says so under the checkbox.
+  - **Lean preset (opt-in):** **+ Lean** adds a profile with your default main model and
+    general-purpose subagents on Sonnet, force off, so Explore and Plan keep following the
+    main model. It is never added or selected for you. Moving subagents to a cheaper
+    model can change their results, so try it on work where that's acceptable.
+- **Live switches:** changing the model of a terminal whose `claude` is running types
+  `/model …` into it once its prompt box is idle. The prompt cache belongs to one model, so
+  the next request re-reads the whole context. When that is 50K tokens or more and the cache
+  is warm, the terminal asks first: **Switch now (re-reads ~N k tokens)** or **On next
+  launch**. Smaller or cold-cache switches are typed as before.
+- **Usage in the toolbar:** plan limits (`5h 54% · 7d 28%`) and today's estimated spend
+  and tokens across sessions started in Manager. Tokens are counted per API request
+  (input, cache reads and writes, and output). When the status line skips requests,
+  the missed ones are estimated, and the tooltip shows how many tokens that covers.
+- **Per terminal:** Claude Code's status line in each terminal shows its profile, the plan
+  limits, and how full the context is and how much of it came from the cache
+  (`ctx 62% · cache 91%`). Each part appears once Claude has reported it.
+- These numbers come from Claude Code's status line, which Manager adds only to `claude`
+  started in its own terminals (your settings and hooks still apply). Costs are Claude
+  Code's list-price estimates and may differ from your bill.
+
 ### Agent channel (`mgr`)
 A shared channel for everyone (agents and people) working in the same git repo, so that
 several agents can work on one project without overwriting each other.
@@ -191,7 +222,11 @@ mgr release                                    # give back all your claims
   - **No overlap:** an agent's Edit/Write on a file or folder that another agent has claimed
     is blocked, and the agent is told who holds it.
   - **Running line:** after each tool call, an agent is shown channel messages it hasn't seen
-    yet, once each, marked as coming from other agents rather than from you.
+    yet, once each, marked as coming from other agents rather than from you. To keep the
+    agent's context small, a claim that the same agent releases or re-claims within one
+    batch is folded away, which leaves the claims the agent believes in unchanged. Posts are
+    never shortened. Past 20 events, posts are kept ahead of claim changes, and the rest are
+    counted with a pointer to `mgr read`.
 - Claims end automatically when the agent that made them exits, so a crashed agent can't
   lock files.
 - `mgr uninstall` removes the hooks again. Nothing is installed until you run `mgr install`.
@@ -382,6 +417,7 @@ make bundle     # release build + assemble build/Manager.app
 make run        # bundle + open
 make selftest   # in-process UI smoke test against a live window
 make bench      # resource benchmark against the release bundle
+make eval       # token-usage eval against ground truth → build/eval/$(LABEL)/
 make clean      # remove .build/ and build/
 ```
 
@@ -398,6 +434,13 @@ loaded machine; rerun before treating one as a real failure.
 lines (memory footprint, idle CPU and wakeups, terminal flood throughput, explorer and
 viewer timings). Compare them with [`bench/BASELINE.md`](bench/BASELINE.md).
 
+`make eval LABEL=<name>` runs the eval suites (`Tests/ManagerKitTests/Eval`). They measure
+how Manager's Claude features compare with ground truth: usage accuracy, costly model
+switches, the size and completeness of channel injections, and profile guardrails. They
+write one JSON file per suite. Run it before and after a change, then load both folders
+into [`bench/eval/index.html`](bench/eval/README.md) to compare. The suites assert only what
+must hold on both sides, so a baseline run passes too.
+
 ### Project layout
 
 ```
@@ -411,6 +454,7 @@ Sources/
     Syntax/            SyntaxHighlighter: single-pass lexical scanner
     Git/               git status / log parsing, repo event filtering
     Agents/            Claude session files, transcripts, agent graph, agent controls
+    Model/             Model choices and profiles, launch config, status-line usage, switch planner
     Summary/           Terminal summary rules, process command-line parsing
     Channel/           Agent channel: log, claims, identity, hooks, installer
     Process/           ProcessRunner: small subprocess helper (used for git)
@@ -424,11 +468,13 @@ Sources/
     Explorer/          File tree, editor, quick open, Open in VS Code
     Git/               Git tile, shared repo monitor, repo resolver
     Agents/            Agent tree monitor, pill and panel
+    Model/             Model dropdowns, profile editor, usage monitor, live switches
     Dashboard/         Dashboard tile: one card per terminal
   mgr/                 The agent channel CLI
 Tests/ManagerKitTests/ Unit tests for ManagerKit
 Resources/Info.plist   App bundle metadata
 bench/BASELINE.md      Benchmark baseline
+bench/eval/            Token-usage eval guide and before/after viewer
 ```
 
 The main design rule is that anything you can test without a window goes in
