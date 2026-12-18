@@ -14,13 +14,15 @@ final class ProfileEditorController: NSViewController, NSTableViewDataSource, NS
     var onSave: ((ProfileSet) -> Void)?
 
     private let table = NSTableView()
-    private let addRemove = NSSegmentedControl(labels: ["+", "−"], trackingMode: .momentary, target: nil, action: nil)
+    private let addRemove = NSSegmentedControl(labels: ["+", "−", "+ Lean"], trackingMode: .momentary, target: nil, action: nil)
     let nameField = NSTextField()
     let mainBox = NSComboBox()
     let subBox = NSComboBox()
     let forceBox = NSButton(checkboxWithTitle: "Force for all subagents (incl. built-in Explore/Plan)", target: nil, action: nil)
     let fallbackBoxes = (0..<ModelProfile.maxFallbacks).map { _ in NSComboBox() }
     private let errorLabel = NSTextField(labelWithString: "")
+    /// Cost note under the force checkbox; empty unless force would make Explore/Plan pricier.
+    let costWarningLabel = NSTextField(wrappingLabelWithString: "")
     let saveButton = NSButton(title: "Save", target: nil, action: nil)
 
     init(profiles: ProfileSet, selecting id: UUID? = nil) {
@@ -61,6 +63,8 @@ final class ProfileEditorController: NSViewController, NSTableViewDataSource, NS
         forceBox.target = self
         forceBox.action = #selector(fieldChanged(_:))
         errorLabel.textColor = .systemRed
+        costWarningLabel.textColor = .systemOrange
+        costWarningLabel.font = .systemFont(ofSize: 11)
         errorLabel.font = .systemFont(ofSize: 11)
 
         let hint = NSTextField(wrappingLabelWithString:
@@ -77,6 +81,7 @@ final class ProfileEditorController: NSViewController, NSTableViewDataSource, NS
             [label("Main model"), mainBox],
             [label("Subagent model"), subBox],
             [NSGridCell.emptyContentView, forceBox],
+            [NSGridCell.emptyContentView, costWarningLabel],
             [label("Fallback chain"), fallbackRow],
         ])
         grid.column(at: 0).xPlacement = .trailing
@@ -150,6 +155,8 @@ final class ProfileEditorController: NSViewController, NSTableViewDataSource, NS
     @objc private func addOrRemove(_ sender: NSSegmentedControl) {
         if sender.selectedSegment == 0 {
             addProfile()
+        } else if sender.selectedSegment == 2 {
+            addLeanPreset()
         } else {
             removeSelected()
         }
@@ -161,6 +168,13 @@ final class ProfileEditorController: NSViewController, NSTableViewDataSource, NS
         table.reloadData()
         selectRow(for: p.id)
         view.window?.makeFirstResponder(nameField)
+    }
+
+    /// Adds the opt-in Lean profile (or selects it if it's already in the list).
+    func addLeanPreset() {
+        let id = draft.addPreset(.builtInLean)
+        table.reloadData()
+        selectRow(for: id)
     }
 
     func removeSelected() {
@@ -220,6 +234,7 @@ final class ProfileEditorController: NSViewController, NSTableViewDataSource, NS
             .filter { Self.parseModel($0.0.stringValue, empty: $0.2) == nil }.map(\.1)
             + fallbackBoxes.enumerated().filter { Self.parseModel($0.1.stringValue, empty: Self.none) == nil }
                 .map { "Fallback \($0.0 + 1)" }
+        costWarningLabel.stringValue = draft.profile(selectedID)?.subagentCostWarning ?? ""
         errorLabel.stringValue = bad.isEmpty ? "" : "Not a valid model name: " + bad.joined(separator: ", ")
         saveButton.isEnabled = bad.isEmpty
         return bad.isEmpty

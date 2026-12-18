@@ -2,11 +2,15 @@ import XCTest
 @testable import ManagerKit
 
 /// The ONLY place to update when the feature lands.
-/// Baseline: no warning feature exists (nil) and the only built-in profile is Default.
 enum ProfileEvalSubject {
-    /// Warning text shown for a profile that silently makes built-in subagents pricier. Not built yet.
-    static func warning(for profile: ModelProfile) -> String? { nil }
-    static func builtInProfiles() -> [ModelProfile] { ProfileSet().profiles }
+    /// Warning text shown for a profile that silently makes built-in subagents pricier. 
+    static func warning(for profile: ModelProfile) -> String? { profile.subagentCostWarning }
+    /// Every profile a user can get without typing one: Default plus the opt-in presets.
+    static func builtInProfiles() -> [ModelProfile] {
+        var set = ProfileSet()
+        for p in ProfileSet.presets { set.addPreset(p) }
+        return set.profiles
+    }
 }
 
 /// Claude Code subagent-model semantics (docs: code.claude.com/docs/en/sub-agents, "Model resolution precedence").

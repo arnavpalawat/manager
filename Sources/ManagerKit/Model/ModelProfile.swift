@@ -33,11 +33,21 @@ public struct ModelProfile: Codable, Hashable, Identifiable, Sendable {
 
     public static let builtInDefault = ModelProfile(id: defaultID, name: "Default")
 
+    /// Opt-in "Lean" preset: main model untouched, subagents on Sonnet, no force. Because force is off,
+    /// built-in Explore/Plan keep following the main model; only general-purpose subagents move to Sonnet.
+    /// Never part of a fresh or stored `ProfileSet`; see `ProfileSet.addPreset(_:)`.
+    public static let leanID = UUID(uuidString: "00000000-0000-0000-0000-000000001EA0")!
+    public static let builtInLean = ModelProfile(id: leanID, name: "Lean", orchestrator: .inherit,
+                                                 subagent: .named("sonnet"), forceSubagent: false)
+
     public var isDefault: Bool { id == Self.defaultID }
 
     public var launchConfig: LaunchConfig {
         LaunchConfig(orchestrator: orchestrator, subagent: subagent, forceSubagent: forceSubagent, fallback: fallback)
     }
+
+    /// See `LaunchConfig.subagentCostWarning`.
+    public var subagentCostWarning: String? { launchConfig.subagentCostWarning }
 
     /// Single line, printable, length-capped; empty becomes "Untitled".
     public static func cleanName(_ s: String) -> String {
@@ -71,6 +81,49 @@ public struct LaunchConfig: Equatable, Sendable {
         var seen = Set<String>()
         return Array(fallback.filter { ModelChoice.isValidName($0) && seen.insert($0).inserted }
             .prefix(ModelProfile.maxFallbacks))
+    }
+
+    /// Price tier of a model alias or full id (`opus`, `opus[1m]`, `claude-opus-4-5`); nil when unknown
+    /// (e.g. `fable`, whose tier is not verified). Order: haiku < sonnet < opus.
+    public enum Tier: Int, Comparable, Sendable {
+        case haiku = 0, sonnet, opus
+        public static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
+
+        public init?(modelName: String) {
+            var n = modelName.lowercased()
+            if let i = n.firstIndex(of: "[") { n = String(n[..<i]) }
+            if n.hasPrefix("claude-") { n = String(n.dropFirst(7)) }
+            let family = n.prefix { $0 != "-" && $0 != "." && $0 != "_" }
+            switch family {
+            case "haiku": self = .haiku
+            case "sonnet": self = .sonnet
+            case "opus": self = .opus
+            default: return nil
+            }
+        }
+    }
+
+    /// A short warning when force + the subagent model moves built-in Explore/Plan to a pricier tier than
+    /// the main model alone would give them (Explore follows the main model, Plan inherits it; only force
+    /// overrides their own settings). nil when there is nothing to warn about.
+    ///
+    /// Conservative: unknown tiers (fable, unrecognised ids) on either side never warn. A warning here
+    /// never changes launch behaviour; it is text only.
+    /// - Named main model: warn when the subagent tier is above the main model's tier.
+    /// - `.inherit`: the account default is unknown to Manager, so warn only for Opus (nothing is pricier).
+    public var subagentCostWarning: String? {
+        guard forceSubagent, let sub = subagent.launchName, let subTier = Tier(modelName: sub) else { return nil }
+        let pricier: Bool
+        switch orchestrator {
+        case .inherit:
+            pricier = subTier == .opus
+        case .named(let n):
+            guard let parentTier = Tier(modelName: n) else { return nil }
+            pricier = subTier > parentTier
+        }
+        guard pricier else { return nil }
+        let name = "\(subTier)".capitalized
+        return "Force runs built-in Explore/Plan on \(name), pricier than the main model would."
     }
 
     /// `key=value` lines read by the shell's `claude()` function. Only validated values are
@@ -138,6 +191,17 @@ public struct ProfileSet: Codable, Equatable, Sendable {
         var p = p
         p.name = p.isDefault ? "Default" : ModelProfile.cleanName(p.name)
         if let i = profiles.firstIndex(where: { $0.id == p.id }) { profiles[i] = p } else { profiles.append(p) }
+    }
+
+    /// Opt-in profiles offered by the editor. Not added automatically: existing and fresh sets are unchanged.
+    public static let presets: [ModelProfile] = [.builtInLean]
+
+    /// Adds a preset unless one with its id exists (so it can't duplicate). Returns the id to select.
+    /// A preset the user deleted can be added again; edits to an existing one are left alone.
+    @discardableResult
+    public mutating func addPreset(_ preset: ModelProfile) -> UUID {
+        if profile(preset.id) == nil { upsert(preset) }
+        return preset.id
     }
 
     /// Removes a profile; "Default" is never removed.
