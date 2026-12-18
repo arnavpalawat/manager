@@ -123,11 +123,43 @@ final class UsageLedgerTests: XCTestCase {
         XCTAssertEqual(l.estimatedTokens, (60 + 9_000 + 900) - (20 + 4_000 + 400))
     }
 
-    func testSkippedRequestsWithoutHistoryAreScaled() {
+    func testFirstSightOfLongRunningSessionCountsOneRequest() {
         var l = UsageLedger()
+        l.record(snap(creation: 1_000, output: 100, requests: 500), now: now0, calendar: utc)
+        XCTAssertEqual(l.tokens, 1_120)
+        XCTAssertEqual(l.estimatedTokens, 0)
+    }
+
+    func testCounterRestartScalesNewRequestsWithoutHistory() {
+        var l = UsageLedger()
+        l.record(snap(read: 500, output: 100, requests: 9), now: now0, calendar: utc)
+        let t = l.tokens
         l.record(snap(creation: 1_000, output: 100, requests: 3), now: now0, calendar: utc)
-        XCTAssertEqual(l.tokens, 3 * 1_120)
+        XCTAssertEqual(l.tokens - t, 3 * 1_120)
         XCTAssertEqual(l.estimatedTokens, 2 * 1_120)
+    }
+
+    func testGarbageCountersAndTokensCannotOverflowOrFlood() {
+        var l = UsageLedger()
+        l.record(snap(read: 100, output: 10, requests: 1), now: now0, calendar: utc)
+        let t = l.tokens
+        l.record(snap(input: 100_000, requests: 1_000_000_000_000), now: now0, calendar: utc)
+        XCTAssertLessThanOrEqual(l.tokens - t, UsageLedger.maxRequestsPerSnapshot * 100_000)
+        let huge = StatusSnapshot.Usage(input: Int.max / 2, output: Int.max / 2, cacheCreation: Int.max / 2, cacheRead: Int.max / 2)
+        XCTAssertGreaterThan(huge.processed, 0)
+        l.record(StatusSnapshot(sessionId: "z", costUSD: 0, contextTokens: Int.max, currentUsage: huge,
+                                promptCache: .init(requests: Int.max)), now: now0, calendar: utc)
+        l.record(StatusSnapshot(sessionId: "z", costUSD: 0, contextTokens: Int.max, currentUsage: huge,
+                                promptCache: .init(requests: Int.max - 1)), now: now0, calendar: utc)
+        XCTAssertGreaterThan(l.tokens, 0)
+    }
+
+    func testExplicitNullCurrentUsageAddsNothingEvenWithStaleTotals() throws {
+        let a = #"{"session_id":"s","context_window":{"total_input_tokens":100000,"total_output_tokens":10,"current_usage":null},"prompt_cache":{"requests":4}}"#
+        let sn = try XCTUnwrap(StatusSnapshot.parse(Data(a.utf8)))
+        XCTAssertNil(sn.lastCall)
+        let absent = #"{"session_id":"s","context_window":{"total_input_tokens":100000,"total_output_tokens":10}}"#
+        XCTAssertNotNil(try XCTUnwrap(StatusSnapshot.parse(Data(absent.utf8))).lastCall)
     }
 
     func testCompactAddsNothingAndNextRequestCountsOnce() {

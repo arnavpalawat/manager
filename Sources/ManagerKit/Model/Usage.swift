@@ -25,9 +25,14 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
             case cacheCreation = "cache_creation_input_tokens", cacheRead = "cache_read_input_tokens"
         }
 
+        /// Per-component ceiling (about 1e12 tokens, far beyond any real request).
+        static let maxComponent = 1 << 40
+
         public init(input: Int = 0, output: Int = 0, cacheCreation: Int = 0, cacheRead: Int = 0) {
-            self.input = max(0, input); self.output = max(0, output)
-            self.cacheCreation = max(0, cacheCreation); self.cacheRead = max(0, cacheRead)
+            // Clamped so sums and per-request multiples of garbage values can never overflow.
+            func clamp(_ v: Int) -> Int { min(max(0, v), Self.maxComponent) }
+            self.input = clamp(input); self.output = clamp(output)
+            self.cacheCreation = clamp(cacheCreation); self.cacheRead = clamp(cacheRead)
         }
 
         public init(from decoder: Decoder) throws {
@@ -76,6 +81,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public var contextTokens: Int
     /// The last API request's token counts; nil before the first response and after `/compact`.
     public var currentUsage: Usage?
+    /// `current_usage` was present and explicitly null (before the first response, or after
+    /// `/compact`), as opposed to absent (older Claude Code).
+    public var currentUsageIsNull = false
     public var contextWindowSize: Int?
     /// `context_window.used_percentage` (0–100); null right after `/compact`.
     public var usedPercentage: Double?
@@ -113,8 +121,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
         let ctx = try? c.nestedContainer(keyedBy: ContextKeys.self, forKey: .contextWindow)
         let input = (try? ctx?.decode(Int.self, forKey: .input)) ?? 0
         let output = (try? ctx?.decode(Int.self, forKey: .output)) ?? 0
-        contextTokens = max(0, input) + max(0, output)
+        contextTokens = min(max(0, input), Usage.maxComponent) + min(max(0, output), Usage.maxComponent)
         currentUsage = (try? ctx?.decodeIfPresent(Usage.self, forKey: .current)) ?? nil
+        currentUsageIsNull = (try? ctx?.decodeNil(forKey: .current)) ?? false
         contextWindowSize = ((try? ctx?.decodeIfPresent(Int.self, forKey: .size)) ?? nil).flatMap { $0 > 0 ? $0 : nil }
         usedPercentage = ((try? ctx?.decodeIfPresent(Double.self, forKey: .used)) ?? nil).flatMap { $0 >= 0 ? $0 : nil }
         promptCache = (try? c.decodeIfPresent(PromptCache.self, forKey: .promptCache)) ?? nil
@@ -123,8 +132,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
 
     /// The most recent API request, if one is known. Payloads without `current_usage` (older Claude
     /// Code) still describe the last response through `total_input_tokens` + `total_output_tokens`.
-    /// nil before the first response and after `/compact` (all-zero counts).
+    /// nil before the first response and after `/compact` (explicit null `current_usage`, or all-zero counts).
     public var lastCall: Usage? {
+        if currentUsage == nil && currentUsageIsNull { return nil }
         let u = currentUsage ?? Usage(input: contextTokens, output: 0)
         return u.processed > 0 ? u : nil
     }
@@ -172,6 +182,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
 /// - Otherwise: one request if `current_usage` differs from the last snapshot's, none if identical.
 ///   (Two back-to-back requests with identical usage, or snapshots skipped without a counter, go
 ///   uncounted: the fallback can only undercount.)
+/// - A session first seen mid-way (no ledger entry) counts one request, whatever its counter says:
+///   how many of those requests are today's, or were ever seen, is unknown. A counter restart
+///   counts the new value in full (it is small by construction), capped per snapshot.
 /// - No `current_usage` (before the first response, or `/compact`) adds nothing and clears the
 ///   remembered usage, so the next response always counts. The counter baseline still advances, so
 ///   the summarising request itself is never counted: a small, known undercount.
@@ -179,7 +192,7 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
 /// When the counter jumps by more than 1 (the status line refreshed less often than requests
 /// happened), only the newest request's usage is known. The skipped requests are ESTIMATED by
 /// interpolating linearly, per component, from the previous snapshot's usage to this one (a
-/// session's context grows roughly steadily); with no previous usage they are assumed equal to
+/// session's context grows roughly steadily); with no previous usage (after a counter restart) they are assumed equal to
 /// the newest. Their tokens are tallied in `estimatedTokens`. Totals restart at local midnight.
 public struct UsageLedger: Codable, Equatable, Sendable {
     public struct Limit: Codable, Equatable, Sendable {
@@ -211,6 +224,8 @@ public struct UsageLedger: Codable, Equatable, Sendable {
 
     /// Sessions not heard from for this long are forgotten.
     static let sessionTTL: Double = 2 * 86_400
+    /// Upper bound on requests credited to one snapshot, so a garbage counter jump cannot flood the totals.
+    static let maxRequestsPerSnapshot = 1_000
 
     public init() {}
 
@@ -248,7 +263,7 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         let call = s.lastCall
         if let call {
             let (count, base) = newRequests(s, call: call, prev: prev)
-            if count > 0 { add(call, count: count, since: base) }
+            if count > 0 { add(call, count: min(count, Self.maxRequestsPerSnapshot), since: base) }
         }
         sessions[s.sessionId] = Seen(cost: s.costUSD, at: t, requests: s.promptCache?.requests, last: call)
         sessions = sessions.filter { t - $0.value.at < Self.sessionTTL }
@@ -262,12 +277,14 @@ public struct UsageLedger: Codable, Equatable, Sendable {
     /// usage to interpolate from (nil = unknown).
     private func newRequests(_ s: StatusSnapshot, call: StatusSnapshot.Usage, prev: Seen?) -> (Int, StatusSnapshot.Usage?) {
         guard let r = s.promptCache?.requests else { return (call != prev?.last ? 1 : 0, nil) }
-        guard let prev else { return (max(1, r), nil) }
+        guard let prev else { return (1, nil) }  // r - ? is unknown: only the request in hand is certain
         guard let pr = prev.requests else { return (call != prev.last ? 1 : 0, nil) }  // no counter baseline yet
         if r == pr { return (0, nil) }
         if r < pr { return (max(1, r), nil) }                                           // counter restarted
         return (r - pr, prev.last)
     }
+
+    private static func sat(_ a: Int, _ b: Int) -> Int { a.addingReportingOverflow(b).overflow ? Int.max : a + b }
 
     private mutating func add(_ call: StatusSnapshot.Usage, count n: Int, since base: StatusSnapshot.Usage?) {
         var total = call
@@ -282,11 +299,11 @@ public struct UsageLedger: Codable, Equatable, Sendable {
                 total = StatusSnapshot.Usage(input: call.input * n, output: call.output * n,
                                              cacheCreation: call.cacheCreation * n, cacheRead: call.cacheRead * n)
             }
-            estimatedTokens += max(0, total.processed - call.processed)
+            estimatedTokens = Self.sat(estimatedTokens, max(0, total.processed - call.processed))
         }
-        tokens += total.processed
-        promptTokens += total.promptTokens
-        cacheReadTokens += total.cacheRead
+        tokens = Self.sat(tokens, total.processed)
+        promptTokens = Self.sat(promptTokens, total.promptTokens)
+        cacheReadTokens = Self.sat(cacheReadTokens, total.cacheRead)
     }
 
     /// Start a new day's totals if the date changed (sessions are kept so only new spend counts).
