@@ -1,7 +1,7 @@
 APP := build/Manager.app
 BIN := .build/release/Manager
 
-.PHONY: build debug run test bundle clean selftest bench
+.PHONY: build debug run test bundle clean selftest bench eval
 
 build:
 	swift build -c release
@@ -43,3 +43,12 @@ selftest: debug
 # Resource benchmark against the release bundle; compare with bench/BASELINE.md.
 bench: bundle
 	$(APP)/Contents/MacOS/Manager --bench | grep '^BENCH'
+
+# Token-usage evaluation (bench/eval/README.md): measures Manager against ground truth and
+# writes build/eval/$(LABEL)/<suite>.json. Run once before and once after a change, then
+# open bench/eval/index.html and load both folders' files to compare.
+LABEL ?= $(shell git rev-parse --short HEAD)
+eval:
+	rm -rf build/eval/$(LABEL)
+	MANAGER_EVAL_OUT="$(CURDIR)/build/eval/$(LABEL)" MANAGER_EVAL_LABEL="$(LABEL)" \
+	MANAGER_EVAL_COMMIT="$(shell git rev-parse --short HEAD)" swift test --filter 'EvalTests'
