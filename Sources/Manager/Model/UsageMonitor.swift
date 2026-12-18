@@ -16,6 +16,8 @@ final class UsageMonitor {
     private var source: DispatchSourceFileSystemObject?
     private var boundaryTimer: DispatchSourceTimer?
     private var seen: [String: Date] = [:]   // file path → last processed mtime
+    /// Per pane: "ctx 62% · cache 91%" from its newest snapshot (absent until Claude has responded).
+    private(set) var paneText: [PaneID: String] = [:]
     private var scanScheduled = false
 
     init(directory: URL) {
@@ -68,10 +70,17 @@ final class UsageMonitor {
             guard let data = fm.contents(atPath: path), data.count < 256 << 10,
                   let snap = StatusSnapshot.parse(data) else { continue }
             ledger.record(snap, now: Date())
+            if let pane = Self.pane(fromFile: name) { paneText[pane] = snap.paneText }
             changed = true
         }
         seen = seen.filter { fm.fileExists(atPath: $0.key) }
+        paneText = paneText.filter { fm.fileExists(atPath: directory.appendingPathComponent($0.key.uuidString + ".usage.json").path) }
         if changed { persistAndNotify() }
+    }
+
+    /// "<pane uuid>.usage.json" → the pane, nil for any other name.
+    private static func pane(fromFile name: String) -> PaneID? {
+        UUID(uuidString: String(name.dropLast(".usage.json".count)))
     }
 
     private func persistAndNotify() {
@@ -120,7 +129,9 @@ final class UsageMonitor {
         if let d7 { lines.append("Weekly limit: \(Int(d7.usedPercentage.rounded()))% · resets \(f.string(from: Date(timeIntervalSince1970: d7.resetsAt)))") }
         if lines.isEmpty { lines.append("Plan limits appear after a Claude response in a Manager terminal (Pro/Max plans).") }
         lines.append("Today: \(UsageLedger.formatCost(ledger.costUSD)) list-price estimate, "
-                     + "\(UsageLedger.formatTokens(ledger.tokens)) tokens, from sessions started in Manager.")
+                     + "\(UsageLedger.formatTokens(ledger.tokens)) tokens processed"
+                     + (ledger.estimatedTokens > 0 ? " (\(UsageLedger.formatTokens(ledger.estimatedTokens)) estimated for skipped status updates)" : "")
+                     + ", from sessions started in Manager.")
         return lines.joined(separator: "\n")
     }
 }

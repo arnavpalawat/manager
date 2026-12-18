@@ -118,11 +118,11 @@ final class ModelCoordinator {
         for a in liveAttachments { writeStatus(for: a) }
     }
 
-    /// The text a terminal's Claude status line shows: "<profile> · 5h 54% · 7d 28%".
+    /// The text a terminal's Claude status line shows: "<profile> · 5h 54% · 7d 28% · ctx 62% · cache 91%".
+    /// Each part after the profile appears only once it is known.
     func statusText(for a: ModelAttachment) -> String {
-        let name = profiles.displayName(a.selection)
-        guard let limits = usage?.ledger.limitsText(now: Date()) else { return name }
-        return name + " · " + limits
+        let parts = [profiles.displayName(a.selection), usage?.ledger.limitsText(now: Date()), usage?.paneText[a.paneID]]
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
     func writeStatus(for a: ModelAttachment) {
