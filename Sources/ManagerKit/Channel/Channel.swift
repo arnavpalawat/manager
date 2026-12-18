@@ -119,6 +119,37 @@ public enum Channel {
         return held.filter { live($0.owner) }
     }
 
+    /// Shrinks a batch of events without changing the claim state a reader ends up believing,
+    /// whatever claims the reader already held before the batch. Posts and releases are never
+    /// removed and order is kept. A claimed path is dropped only when it is superseded: that
+    /// author's next event touching the path is a claim of exactly it, a release covering it, or a
+    /// release-all, and no other author's claim or release touches an overlapping path in between
+    /// (so who held what at each step of `claims`' first-come rule is unchanged).
+    public static func collapse(_ events: [ChannelEvent]) -> [ChannelEvent] {
+        func overlaps(_ a: String, _ b: String) -> Bool { covers(a, b) || covers(b, a) }
+        func superseded(_ path: String, from i: Int) -> Bool {
+            let author = events[i].author
+            for e in events[(i + 1)...] where e.kind != .post {
+                let paths = e.paths ?? []
+                if e.author.isSame(as: author) {
+                    if e.kind == .release && paths.isEmpty { return true }
+                    guard paths.contains(where: { overlaps($0, path) }) else { continue }
+                    return e.kind == .claim ? paths.contains(path) : paths.contains { covers($0, path) }
+                }
+                if paths.contains(where: { overlaps($0, path) }) { return false }
+            }
+            return false
+        }
+        var out: [ChannelEvent] = []
+        for (i, e) in events.enumerated() {
+            guard e.kind == .claim, let paths = e.paths, !paths.isEmpty else { out.append(e); continue }
+            let kept = paths.filter { !superseded($0, from: i) }
+            guard !kept.isEmpty else { continue }
+            var k = e; k.paths = kept; out.append(k)
+        }
+        return out
+    }
+
     /// The claim held by someone other than `me` that covers `path`, if any.
     public static func conflict(for path: String, me: ChannelAuthor?, in claims: [ChannelClaim]) -> ChannelClaim? {
         claims.first { c in
@@ -129,8 +160,9 @@ public enum Channel {
     // MARK: Rendering
 
     /// One line per event, for `mgr read` and for injecting into an agent's context.
-    public static func render(_ e: ChannelEvent, now: Double = Date().timeIntervalSince1970) -> String {
-        let when = age(now - e.ts)
+    public static func render(_ e: ChannelEvent, now: Double = Date().timeIntervalSince1970,
+                              compact: Bool = false) -> String {
+        let when = age(now - e.ts, compact: compact)
         switch e.kind {
         case .post:
             return "[\(when)] \(e.author.name): \(e.text ?? "")"
@@ -143,12 +175,13 @@ public enum Channel {
         }
     }
 
-    static func age(_ seconds: Double) -> String {
+    static func age(_ seconds: Double, compact: Bool = false) -> String {
         let s = max(0, Int(seconds))
-        if s < 60 { return "\(s)s ago" }
-        if s < 3600 { return "\(s / 60)m ago" }
-        if s < 86_400 { return "\(s / 3600)h ago" }
-        return "\(s / 86_400)d ago"
+        let ago = compact ? "" : " ago"
+        if s < 60 { return "\(s)s\(ago)" }
+        if s < 3600 { return "\(s / 60)m\(ago)" }
+        if s < 86_400 { return "\(s / 3600)h\(ago)" }
+        return "\(s / 86_400)d\(ago)"
     }
 
     /// Single line, printable, length-capped: log text ends up in other agents' context and

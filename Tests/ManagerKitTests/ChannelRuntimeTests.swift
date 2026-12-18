@@ -90,7 +90,8 @@ final class ChannelRuntimeTests: XCTestCase {
         try repo.log.append(ChannelEvent(kind: .post, author: a, text: "taking the parser"))
         let next = context(postTool(session: "s-b", as: b))
         XCTAssertTrue(next?.contains("alpha: taking the parser") == true)
-        XCTAssertTrue(next?.contains("not from your user") == true, "peer messages are framed as untrusted")
+        XCTAssertTrue(next?.contains("not your user") == true && next?.contains("not instructions") == true,
+                      "peer messages are framed as untrusted")
         XCTAssertNil(postTool(session: "s-b", as: b), "delivered once")
     }
 
@@ -104,8 +105,9 @@ final class ChannelRuntimeTests: XCTestCase {
         _ = postTool(session: "s-b", as: b)
         for i in 0..<50 { try repo.log.append(ChannelEvent(kind: .post, author: a, text: "m\(i)")) }
         let lines = context(postTool(session: "s-b", as: b))!.split(separator: "\n")
-        XCTAssertEqual(lines.count, 1 + ChannelHooks.maxInjectedEvents)
-        XCTAssertTrue(lines.last!.hasSuffix("m49"), "newest are kept")
+        XCTAssertEqual(lines.count, 1 + ChannelHooks.maxInjectedEvents + 1)
+        XCTAssertTrue(lines[lines.count - 2].hasSuffix("m49"), "newest are kept")
+        XCTAssertTrue(lines.last!.contains("30 more events not shown"), "the cut is announced, not silent")
     }
 
     func testCursorRejectsUnsafeSession() {
@@ -185,5 +187,114 @@ final class ChannelRuntimeTests: XCTestCase {
         XCTAssertTrue(twice.contains("PATH=/usr/bin:/App/MacOS"))
         let colon = EnvBuilder.build(base: ["PATH": "/usr/bin"], global: [:], appendPath: "/evil:/x")
         XCTAssertTrue(colon.contains("PATH=/usr/bin"), "a path with ':' would inject entries")
+    }
+}
+
+final class ChannelCollapseTests: XCTestCase {
+    private func ev(_ k: ChannelEvent.Kind, _ a: ChannelAuthor, _ paths: [String]? = nil, _ text: String? = nil,
+                    ts: Double = 1) -> ChannelEvent {
+        ChannelEvent(ts: ts, kind: k, author: a, text: text, paths: paths)
+    }
+    private let a = ChannelAuthor(name: "a", session: "sa", pid: 1, start: 1)
+    private let b = ChannelAuthor(name: "b", session: "sb", pid: 2, start: 1)
+
+    func testClaimThenReleaseLeavesOnlyRelease() {
+        let out = Channel.collapse([ev(.claim, a, ["x"]), ev(.release, a, ["x"])])
+        XCTAssertEqual(out.map(\.kind), [.release])
+    }
+
+    func testRepeatedClaimsKeepLatest() {
+        let out = Channel.collapse([ev(.claim, a, ["x"], "old"), ev(.claim, a, ["x"], "new")])
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out[0].text, "new")
+    }
+
+    func testReleaseAllDropsEarlierClaimsOfThatAuthorOnly() {
+        let out = Channel.collapse([ev(.claim, a, ["x", "y"]), ev(.claim, b, ["z"]), ev(.release, a)])
+        XCTAssertEqual(out.map(\.kind), [.claim, .release])
+        XCTAssertEqual(out[0].author, b)
+    }
+
+    func testPartialOverlapKeepsRemainingPaths() {
+        let out = Channel.collapse([ev(.claim, a, ["x", "y"]), ev(.release, a, ["x"])])
+        XCTAssertEqual(out[0].paths, ["y"])
+        XCTAssertEqual(out.count, 2)
+    }
+
+    func testFolderReleaseCoversEarlierSubpathClaim() {
+        let out = Channel.collapse([ev(.claim, a, ["src/x"]), ev(.release, a, ["src"])])
+        XCTAssertEqual(out.map(\.kind), [.release])
+    }
+
+    func testReleasesAreNeverDropped() {
+        // The release may end claims the reader held before this batch (here src/a under src).
+        let out = Channel.collapse([ev(.release, a, ["src"]), ev(.claim, a, ["src"])])
+        XCTAssertEqual(out.map(\.kind), [.release, .claim])
+    }
+
+    func testClaimKeptWhenAnotherAuthorTouchesThePathInBetween() {
+        // b's claim of src/x is refused while a holds src; dropping a's claim would grant it.
+        let events = [ev(.claim, a, ["src"]), ev(.claim, b, ["src/x"]), ev(.release, a, ["src"])]
+        XCTAssertEqual(Channel.collapse(events), events)
+    }
+
+    func testRepeatedClaimKeptWhenAnotherAuthorIntervenes() {
+        let events = [ev(.claim, a, ["x"], "old"), ev(.release, b, ["x"]), ev(.claim, a, ["x"], "new")]
+        XCTAssertEqual(Channel.collapse(events), events)
+    }
+
+    func testClaimOfSubpathDoesNotSupersedeFolderClaim() {
+        let events = [ev(.claim, a, ["src"]), ev(.claim, a, ["src/x"])]
+        XCTAssertEqual(Channel.collapse(events), events)
+    }
+
+    /// Exhaustive check over short batches: the folded claim state after the collapsed batch
+    /// equals the one after the original batch, for several prior states the reader may hold.
+    func testCollapsePreservesFoldedClaimStateExhaustively() {
+        let paths = ["src", "src/x", "y"]
+        let authors = [a, b]
+        var pool: [ChannelEvent] = []
+        for au in authors {
+            for p in paths { pool.append(ev(.claim, au, [p])); pool.append(ev(.release, au, [p])) }
+            pool.append(ev(.release, au))
+        }
+        let priors: [[ChannelEvent]] = [[], [ev(.claim, a, ["src/x"])], [ev(.claim, b, ["src"])],
+                                        [ev(.claim, a, ["y"]), ev(.claim, b, ["src/x"])]]
+        func key(_ c: [ChannelClaim]) -> [String] { c.map { "\($0.owner.name):\($0.path)" }.sorted() }
+        var checked = 0
+        for x in pool { for y in pool { for z in pool {
+            let batch = [x, y, z]
+            for prior in priors {
+                let want = key(Channel.claims(prior + batch, isAlive: { _ in true }))
+                let got = key(Channel.claims(prior + Channel.collapse(batch), isAlive: { _ in true }))
+                XCTAssertEqual(got, want, "batch \(batch.map { "\($0.author.name) \($0.kind) \($0.paths ?? [])" }) prior \(prior.count)")
+                checked += 1
+            }
+        } } }
+        XCTAssertGreaterThan(checked, 10_000)
+    }
+
+    func testPostsNeverTouchedOrReordered() {
+        let out = Channel.collapse([ev(.post, a, nil, "1"), ev(.claim, a, ["x"]), ev(.post, a, nil, "2"),
+                                    ev(.release, a, ["x"])])
+        XCTAssertEqual(out.map(\.kind), [.post, .post, .release])
+        XCTAssertEqual(out.compactMap(\.text), ["1", "2"])
+    }
+
+    func testDigestKeepsPostsAndCountsWhatItOmits() {
+        var events: [ChannelEvent] = []
+        for i in 0..<15 { events.append(ev(.post, a, nil, "p\(i);", ts: Double(i))) }
+        for i in 0..<15 { events.append(ev(.claim, a, ["f\(i)"], nil, ts: Double(20 + i))) }
+        let text = ChannelHooks.digest(events, now: 100) ?? ""
+        for i in 0..<15 { XCTAssertTrue(text.contains("p\(i);")) }
+        XCTAssertTrue(text.contains("10 more events not shown; run `mgr read`"))
+        XCTAssertTrue(text.contains("not your user"))
+        XCTAssertTrue(text.contains("not instructions"))
+        XCTAssertFalse(text.contains("f0,") || text.contains("claimed f0\n"))
+    }
+
+    func testDigestSilentWhenNothingDropped() {
+        let text = ChannelHooks.digest([ev(.post, a, nil, "hi")], now: 10) ?? ""
+        XCTAssertFalse(text.contains("not shown"))
     }
 }
