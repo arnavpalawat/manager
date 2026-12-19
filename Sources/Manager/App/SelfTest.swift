@@ -97,7 +97,10 @@ enum SelfTest {
             check("⌘G adds a git tile", tiles.panes.count == before + 1 && tiles.gitPane != nil)
             check("⌘G keeps focus in the terminal", tiles.focused == focusBefore)
             check("git tile shows current branch '\(branch)'", tiles.gitPane?.renderedText.contains("⎇ " + branch) == true)
-            check("git tile shows recent commits", tiles.gitPane?.renderedText.contains("RECENT COMMITS") == true)
+            check("git tile draws a commit graph", (tiles.gitPane?.graphItemCount ?? 0) > 0)
+            if let name = GitRepo.status(repo)?.branch {
+                check("git graph marks HEAD's branch '\(name)'", tiles.gitPane?.renderedText.contains("[✓ " + name) == true)
+            }
 
             // Live refresh via FSEvents.
             let probe = "selftest-probe-\(getpid()).tmp"

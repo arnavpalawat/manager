@@ -36,6 +36,13 @@ enum Theme {
         }
     }
 
+    /// Commit-graph lane colours, cycled by lane colour index.
+    private static let graphLanes: [NSColor] = [
+        0x15a0bf, 0x0669f7, 0x8e00c2, 0xc517b6, 0xd90171, 0xf25d2e, 0xf2ca33, 0x7bd938, 0x2ece9d,
+    ].map { hex($0) }
+
+    static func graphLane(_ index: Int) -> NSColor { graphLanes[index % graphLanes.count] }
+
     /// Status dot colour for a terminal summary.
     static func stateColor(_ state: TermStatus.State) -> NSColor {
         switch state {
