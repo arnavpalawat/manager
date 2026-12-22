@@ -196,6 +196,30 @@ public protocol VendorAdapter: Sendable {
     func errorReply(status: Int, headers: HTTPHeaders, body: Data) -> GatewayReply?
 }
 
+// MARK: Server seam
+
+/// Where a handler writes its reply. The server implements it over a socket; tests collect.
+/// Calls arrive in order: `head` once, `write` any number of times, `end` once.
+public protocol ResponseSink: Sendable {
+    func head(status: Int, headers: HTTPHeaders) async throws
+    func write(_ data: Data) async throws
+    func end() async throws
+}
+
+extension ResponseSink {
+    public func send(_ reply: GatewayReply) async throws {
+        try await head(status: reply.status, headers: reply.headers)
+        if !reply.body.isEmpty { try await write(reply.body) }
+        try await end()
+    }
+}
+
+/// The server hands every authenticated request to one of these. Implementations must always
+/// finish the reply, including on failure.
+public protocol GatewayHandling: Sendable {
+    func handle(_ request: GatewayRequest, sink: ResponseSink) async
+}
+
 // MARK: Configuration and events
 
 /// Everything the gateway reads per request. The app replaces the whole value when the user
