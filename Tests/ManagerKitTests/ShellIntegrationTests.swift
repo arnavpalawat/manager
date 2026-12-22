@@ -156,7 +156,10 @@ final class ShellIntegrationTests: XCTestCase {
         try "export USER_ZSHENV=1\n".write(to: dots.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
         try "export USER_ZSHRC=1\n".write(to: dots.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
         let fake = bin.appendingPathComponent("claude")
-        try "#!/bin/sh\necho \"ARGS:$*\"\necho \"ENV:sub=${CLAUDE_CODE_SUBAGENT_MODEL-unset} force=${CLAUDE_CODE_SUBAGENT_MODEL_FORCE-unset}\"\n".write(to: fake, atomically: true, encoding: .utf8)
+        let script = "#!/bin/sh\necho \"ARGS:$*\"\n"
+            + "echo \"ENV:sub=${CLAUDE_CODE_SUBAGENT_MODEL-unset} force=${CLAUDE_CODE_SUBAGENT_MODEL_FORCE-unset}\"\n"
+            + "echo \"ENV:base=${ANTHROPIC_BASE_URL-unset}\"\n"
+        try script.write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
 
         let rt = SessionRuntime(parent: base, pid: 1)
@@ -242,6 +245,94 @@ final class ShellIntegrationTests: XCTestCase {
         try f.rt.writeLaunch(LaunchConfig(fallback: ["haiku"]), for: f.pane)
         (_, out, _) = try runZsh(args: ["-i", "-c", "claude --fallback-model opus"], env: f.env)
         XCTAssertTrue(out.contains("ARGS:--fallback-model opus\n"), out)
+    }
+
+    // MARK: Gateway base URL
+
+    func testGatewayBaseURLIsExportedAlongsideModelSubagentAndFallback() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        let url = GatewayURLFixture.valid
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("opus"), subagent: .named("haiku"), forceSubagent: true,
+                                          fallback: ["sonnet", "haiku"], baseURL: url), for: f.pane)
+        let (status, out, err) = try runZsh(args: ["-i", "-c", "claude -c"], env: f.env)
+        XCTAssertEqual(status, 0, err)
+        XCTAssertTrue(out.contains("ARGS:--model opus --fallback-model sonnet,haiku -c\n"), out)
+        XCTAssertTrue(out.contains("ENV:sub=haiku force=1\n"), out)
+        XCTAssertTrue(out.contains("ENV:base=\(url)\n"), out)
+    }
+
+    func testDirectLaunchExportsNoBaseURL() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("opus")), for: f.pane)
+        let (_, out, _) = try runZsh(args: ["-i", "-c", "claude"], env: f.env)
+        XCTAssertTrue(out.contains("ARGS:--model opus\n"), out)
+        XCTAssertTrue(out.contains("ENV:base=unset\n"), out)
+    }
+
+    func testValidPortEdgesAndUnknownKeysAreHandledByTheShell() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        let file = f.rt.modelFile(for: f.pane)
+        for url in GatewayURLFixture.validEdges {
+            let contents = "future_key=anything at all\nbase_url=\(url)\nzzz=$(id)\n"
+            try contents.write(to: file, atomically: true, encoding: .utf8)
+            let (status, out, err) = try runZsh(args: ["-i", "-c", "claude"], env: f.env)
+            XCTAssertEqual(status, 0, err)
+            XCTAssertTrue(out.contains("ARGS:\n"), out)
+            XCTAssertTrue(out.contains("ENV:base=\(url)\n"), out)
+        }
+    }
+
+    /// Every hostile value is written straight into the launch file (bypassing the Swift check), so the
+    /// zsh regex alone must refuse each one, including in a UTF-8 locale like a real terminal's.
+    func testHostileBaseURLLinesExportNothingAndRunNothing() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        let file = f.rt.modelFile(for: f.pane)
+        let marker = file.deletingLastPathComponent().appendingPathComponent("pwned")
+        var lines = GatewayURLFixture.hostile.map { "base_url=" + $0 }
+        lines += ["base_url=\(GatewayURLFixture.valid)$(touch \(marker.path))",
+                  "base_url=`touch \(marker.path)`", "base_url = \(GatewayURLFixture.valid)",
+                  "BASE_URL=\(GatewayURLFixture.valid)", "base_url"]
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        for locale in ["C", "en_US.UTF-8"] {
+            var env = f.env
+            env["LANG"] = locale
+            env["LC_ALL"] = locale
+            let (status, out, err) = try runZsh(args: ["-i", "-c", "claude"], env: env)
+            XCTAssertEqual(status, 0, err)
+            XCTAssertTrue(out.contains("ARGS:\n"), out)
+            XCTAssertTrue(out.contains("ENV:base=unset\n"), "\(locale): \(out)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testUsersOwnBaseURLWinsOverTheGateway() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("opus"), baseURL: GatewayURLFixture.valid), for: f.pane)
+        var env = f.env
+        env["ANTHROPIC_BASE_URL"] = "https://proxy.example.com/anthropic"
+        let (_, out, _) = try runZsh(args: ["-i", "-c", "claude"], env: env)
+        XCTAssertTrue(out.contains("ARGS:--model opus\n"), out)
+        XCTAssertTrue(out.contains("ENV:base=https://proxy.example.com/anthropic\n"), out)
+    }
+
+    func testStaleManagerBaseURLIsReplacedOrRemoved() throws {
+        let f = try fixture(userZDOTDIR: false)
+        defer { f.cleanup() }
+        var env = f.env
+        env["ANTHROPIC_BASE_URL"] = GatewayURLFixture.otherPane
+        try f.rt.writeLaunch(LaunchConfig(baseURL: GatewayURLFixture.valid), for: f.pane)
+        var (_, out, _) = try runZsh(args: ["-i", "-c", "claude"], env: env)
+        XCTAssertTrue(out.contains("ENV:base=\(GatewayURLFixture.valid)\n"), out)
+
+        try f.rt.writeLaunch(LaunchConfig(orchestrator: .named("sonnet")), for: f.pane)
+        (_, out, _) = try runZsh(args: ["-i", "-c", "claude -p hi"], env: env)
+        XCTAssertTrue(out.contains("ARGS:--model sonnet -p hi\n"), out)
+        XCTAssertTrue(out.contains("ENV:base=unset\n"), out)
     }
 
     private func runZsh(args: [String], env: [String: String]) throws -> (Int32, String, String) {

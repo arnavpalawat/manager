@@ -75,11 +75,16 @@ public enum ShellIntegration {
     fi
 
     # claude: start with the models chosen for this terminal in Manager. The launch file holds
-    # key=value lines; every value is re-validated here. Flags you pass yourself win.
+    # key=value lines; every value is re-validated here and unknown keys are ignored. Flags you pass
+    # yourself win. base_url (the pane's account gateway) must be exactly Manager's loopback shape:
+    # http://127.0.0.1:<port>/p/<PANE-UUID>/<secret>, the same check as LaunchConfig.isValidBaseURL.
     claude() {
       emulate -L zsh
-      local key value arg model="" subagent="" force="" fallback="" settings="$\(settingsKey)"
+      local key value arg model="" subagent="" force="" fallback="" base="" settings="$\(settingsKey)"
       local one='^[][A-Za-z0-9._-]+$' list='^[][A-Za-z0-9._-]+(,[][A-Za-z0-9._-]+){0,2}$'
+      local hex='[0-9A-F]'
+      local gw="^http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}/p/${hex}{8}-${hex}{4}-${hex}{4}-${hex}{4}-${hex}{12}"
+      gw+='/[A-Za-z0-9_-]{20,64}$'
       local file="$\(modelFileKey)"
       if [[ -n "$file" && -r "$file" ]]; then
         while IFS='=' read -r key value; do
@@ -88,6 +93,8 @@ public enum ShellIntegration {
             subagent)       [[ "$value" =~ $one ]] && subagent="$value" ;;
             subagent_force) [[ "$value" == 1 ]] && force=1 ;;
             fallback)       [[ "$value" =~ $list ]] && fallback="$value" ;;
+            base_url)       [[ "$value" =~ $gw ]] && (( ${${value#http://127.0.0.1:}%%/*} <= 65535 )) \\
+                              && base="$value" ;;
           esac
         done < "$file"
       fi
@@ -99,8 +106,18 @@ public enum ShellIntegration {
         esac
       done
       local -a vars flags
+      # An ANTHROPIC_BASE_URL you exported yourself wins: if you point claude at your own gateway or
+      # proxy, Manager must never silently redirect it. A value shaped like Manager's own gateway URL is
+      # not such a choice but a leftover inherited from another Manager terminal (e.g. Manager started
+      # from inside claude), so it is replaced by this pane's URL, or removed when this pane goes direct.
+      if [[ -n "$ANTHROPIC_BASE_URL" && ! "$ANTHROPIC_BASE_URL" =~ $gw ]]; then
+        base=""
+      elif [[ -n "$ANTHROPIC_BASE_URL" && -z "$base" ]]; then
+        vars+=(-u ANTHROPIC_BASE_URL)
+      fi
       [[ -n "$subagent" ]] && vars+=("CLAUDE_CODE_SUBAGENT_MODEL=$subagent")
       [[ -n "$subagent" && -n "$force" ]] && vars+=("CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1")
+      [[ -n "$base" ]] && vars+=("ANTHROPIC_BASE_URL=$base")
       [[ -n "$model" ]] && flags+=(--model "$model")
       [[ -n "$fallback" ]] && flags+=(--fallback-model "$fallback")
       [[ -n "$settings" && -r "$settings" ]] && flags+=(--settings "$settings")

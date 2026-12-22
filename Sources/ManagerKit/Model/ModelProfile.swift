@@ -67,13 +67,18 @@ public struct LaunchConfig: Equatable, Sendable {
     public var subagent: ModelChoice
     public var forceSubagent: Bool
     public var fallback: [String]
+    /// The account gateway URL for this pane (`ANTHROPIC_BASE_URL`), or nil to talk to Anthropic directly.
+    /// Part of equality so a gateway change rewrites the launch file. Written only when
+    /// `isValidBaseURL` accepts it, because the shell exports it into `claude`'s environment.
+    public var baseURL: String?
 
     public init(orchestrator: ModelChoice = .inherit, subagent: ModelChoice = .inherit,
-                forceSubagent: Bool = false, fallback: [String] = []) {
+                forceSubagent: Bool = false, fallback: [String] = [], baseURL: String? = nil) {
         self.orchestrator = orchestrator
         self.subagent = subagent
         self.forceSubagent = forceSubagent
         self.fallback = fallback
+        self.baseURL = baseURL
     }
 
     /// Valid, de-duplicated fallback names, capped at Claude Code's limit.
@@ -137,7 +142,50 @@ public struct LaunchConfig: Equatable, Sendable {
         }
         let fb = cleanFallback
         if !fb.isEmpty { lines.append("fallback=" + fb.joined(separator: ",")) }
+        if let u = baseURL, Self.isValidBaseURL(u) { lines.append("base_url=" + u) }
         return lines.map { $0 + "\n" }.joined()
+    }
+
+    // MARK: Gateway base URL
+
+    /// Accepts exactly Manager's own gateway shape, `http://127.0.0.1:<port>/p/<PANE-UUID>/<secret>`, and
+    /// nothing else: the value reaches a shell and then a socket, so any other host, scheme, userinfo,
+    /// query, fragment, extra segment or trailing slash is refused rather than normalised. The port has no
+    /// leading zero, the UUID is uppercase (as `UUID.uuidString` prints it), and the secret is 20 to 64
+    /// URL-safe characters. The zsh `claude()` function re-checks the same shape with its own regex.
+    public static func isValidBaseURL(_ s: String) -> Bool {
+        let bytes = Array(s.utf8)
+        let prefix = Array("http://127.0.0.1:".utf8)
+        guard bytes.starts(with: prefix) else { return false }
+        let parts = bytes[prefix.count...].split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[1].elementsEqual("p".utf8) else { return false }
+        return isValidPort(parts[0]) && isUppercaseUUID(parts[2]) && isValidSecret(parts[3])
+    }
+
+    private static func isValidPort(_ b: ArraySlice<UInt8>) -> Bool {
+        guard (1...5).contains(b.count), b.first != UInt8(ascii: "0"), b.allSatisfy({ isIn($0, "0", "9") }),
+              let n = Int(String(decoding: b, as: UTF8.self)) else { return false }
+        return n <= 65535
+    }
+
+    private static func isUppercaseUUID(_ b: ArraySlice<UInt8>) -> Bool {
+        let dashes: Set = [8, 13, 18, 23]
+        guard b.count == 36 else { return false }
+        return b.enumerated().allSatisfy { i, c in
+            dashes.contains(i) ? c == UInt8(ascii: "-") : isIn(c, "0", "9") || isIn(c, "A", "F")
+        }
+    }
+
+    private static func isValidSecret(_ b: ArraySlice<UInt8>) -> Bool {
+        (20...64).contains(b.count) && b.allSatisfy { c in
+            isIn(c, "0", "9") || isIn(c, "A", "Z") || isIn(c, "a", "z")
+                || c == UInt8(ascii: "_") || c == UInt8(ascii: "-")
+        }
+    }
+
+    /// Byte comparison, so no Unicode normalisation or locale can widen what is accepted.
+    private static func isIn(_ c: UInt8, _ lo: Unicode.Scalar, _ hi: Unicode.Scalar) -> Bool {
+        c >= UInt8(ascii: lo) && c <= UInt8(ascii: hi)
     }
 }
 
