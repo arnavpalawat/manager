@@ -28,6 +28,10 @@ public enum Credential: Equatable, Sendable {
     case geminiKey(String)
     /// Google login made by the Gemini CLI, against the Code Assist backend.
     case geminiOAuth(accessToken: String, projectID: String)
+    /// Leave the credential Claude Code sent untouched. Used when a running session's pane is
+    /// switched to Direct: its requests still arrive here and are relayed as the machine's
+    /// own login.
+    case clientOwn
 }
 
 public enum CredentialError: Error, Equatable, Sendable {
@@ -178,8 +182,10 @@ public enum AdapterError: Error, Equatable, Sendable {
 /// Everything vendor-specific about serving one Anthropic Messages request. Adapters do no
 /// I/O: they build the request, read the reply head, and convert bytes.
 public protocol VendorAdapter: Sendable {
-    /// Builds the upstream request for Claude Code's `POST /v1/messages` call.
-    func messagesRequest(_ inbound: GatewayRequest, target: ResolvedTarget) throws -> OutboundRequest
+    /// Builds the upstream request for Claude Code's `POST /v1/messages` call. The Claude
+    /// adapter also accepts every other Anthropic API path and relays it; the others throw
+    /// `AdapterError.unsupported` for anything but messages.
+    func upstreamRequest(_ inbound: GatewayRequest, target: ResolvedTarget) throws -> OutboundRequest
 
     /// Classifies a reply head. `errorBody` is the collected body for non-2xx replies and empty
     /// otherwise.
