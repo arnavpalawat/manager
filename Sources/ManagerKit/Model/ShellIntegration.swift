@@ -105,7 +105,11 @@ public enum ShellIntegration {
           --settings|--settings=*) settings="" ;;
         esac
       done
-      local -a vars flags
+      local -a flags
+      # Everything below reaches claude through the environment, exported for the length of this
+      # function only. Nothing goes through `env VAR=value`: argv is readable by every user on the
+      # Mac, and the gateway URL carries the secret that admits requests to it.
+      #
       # An ANTHROPIC_BASE_URL you exported yourself wins: if you point claude at your own gateway or
       # proxy, Manager must never silently redirect it. A value shaped like Manager's own gateway URL is
       # not such a choice but a leftover inherited from another Manager terminal (e.g. Manager started
@@ -113,15 +117,16 @@ public enum ShellIntegration {
       if [[ -n "$ANTHROPIC_BASE_URL" && ! "$ANTHROPIC_BASE_URL" =~ $gw ]]; then
         base=""
       elif [[ -n "$ANTHROPIC_BASE_URL" && -z "$base" ]]; then
-        vars+=(-u ANTHROPIC_BASE_URL)
+        local ANTHROPIC_BASE_URL
+        unset ANTHROPIC_BASE_URL
       fi
-      [[ -n "$subagent" ]] && vars+=("CLAUDE_CODE_SUBAGENT_MODEL=$subagent")
-      [[ -n "$subagent" && -n "$force" ]] && vars+=("CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1")
-      [[ -n "$base" ]] && vars+=("ANTHROPIC_BASE_URL=$base")
+      [[ -n "$base" ]] && local -x ANTHROPIC_BASE_URL="$base"
+      [[ -n "$subagent" ]] && local -x CLAUDE_CODE_SUBAGENT_MODEL="$subagent"
+      [[ -n "$subagent" && -n "$force" ]] && local -x CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1
       [[ -n "$model" ]] && flags+=(--model "$model")
       [[ -n "$fallback" ]] && flags+=(--fallback-model "$fallback")
       [[ -n "$settings" && -r "$settings" ]] && flags+=(--settings "$settings")
-      command env "${vars[@]}" claude "${flags[@]}" "$@"
+      command claude "${flags[@]}" "$@"
     }
 
     """
