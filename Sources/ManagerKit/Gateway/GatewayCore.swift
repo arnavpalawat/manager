@@ -203,7 +203,7 @@ public final class GatewayCore: GatewayHandling, @unchecked Sendable {
             events(.usage(account: target.account.id, sample: sample))
         }
         if (200..<300).contains(response.status) {
-            try await stream(response, transcoder: nil, vendor: .claude, reply)
+            try await relay(response, reply)
         } else {
             let body = await Self.collect(response)
             try await relayError(response, body: body, adapter: adapter, reply)
@@ -295,8 +295,12 @@ public final class GatewayCore: GatewayHandling, @unchecked Sendable {
                     record(account.id, .success)
                     let body = isOK ? response : InboundResponse(status: response.status, headers: response.headers,
                                                                  body: Self.replay(errorBody))
-                    try await stream(body, transcoder: adapter.transcoder(for: request, target: resolved),
-                                     vendor: account.vendor, reply)
+                    if let transcoder = adapter.transcoder(for: request, target: resolved) {
+                        try await transcode(body, transcoder: transcoder, vendor: account.vendor,
+                                            streaming: Self.isStreaming(request.body), reply)
+                    } else {
+                        try await relay(body, reply)
+                    }
                     return
                 case .limited:
                     record(account.id, outcome)
@@ -314,7 +318,7 @@ public final class GatewayCore: GatewayHandling, @unchecked Sendable {
                     break attempts
                 case .transient, .other:
                     if isOK {
-                        try await stream(response, transcoder: nil, vendor: account.vendor, reply)
+                        try await relay(response, reply)
                     } else {
                         try await relayError(response, body: errorBody, adapter: adapter, reply)
                     }
@@ -357,31 +361,67 @@ public final class GatewayCore: GatewayHandling, @unchecked Sendable {
 
     // MARK: Relaying
 
-    /// Streams a successful reply to Claude Code, transcoded when the vendor needs it.
-    private func stream(_ response: InboundResponse, transcoder: StreamTranscoder?, vendor: Vendor,
-                        _ reply: ReplyWriter) async throws {
-        guard var transcoder else {
-            try await reply.head(response.status, Self.relayable(response.headers))
-            do {
-                for try await chunk in response.body where !chunk.isEmpty {
-                    try await reply.write(chunk)
-                }
-            } catch is ClientGone {
-                throw ClientGone()
-            } catch {
-                // The upstream broke off; without a transcoder there is no format-aware way to
-                // say so, and ending the reply lets Claude Code see a truncated stream and retry.
+    /// Streams a successful Claude reply to Claude Code byte for byte.
+    private func relay(_ response: InboundResponse, _ reply: ReplyWriter) async throws {
+        try await reply.head(response.status, Self.relayable(response.headers))
+        do {
+            for try await chunk in response.body where !chunk.isEmpty {
+                try await reply.write(chunk)
             }
-            try await reply.end()
-            return
+        } catch is ClientGone {
+            throw ClientGone()
+        } catch {
+            // The upstream broke off; without a transcoder there is no format-aware way to
+            // say so, and ending the reply lets Claude Code see a truncated stream and retry.
+        }
+        try await reply.end()
+    }
+
+    /// Converts a translating vendor's reply. Whether Claude Code asked for a stream decides the
+    /// framing: a stream is relayed as it is produced, a single reply is collected first so its
+    /// HTTP status can say whether it is a message or an error.
+    private func transcode(_ response: InboundResponse, transcoder: StreamTranscoder, vendor: Vendor,
+                           streaming: Bool, _ reply: ReplyWriter) async throws {
+        if streaming {
+            try await transcodeStream(response, transcoder: transcoder, vendor: vendor, reply)
+        } else {
+            try await transcodeSingle(response, transcoder: transcoder, vendor: vendor, reply)
+        }
+    }
+
+    /// Relays a transcoded stream, holding back only the reply head until the transcoder
+    /// produces its first bytes or the upstream ends, whichever comes first.
+    ///
+    /// Every byte is still written the moment the transcoder returns it, so a healthy stream
+    /// reaches Claude Code no later than before; what waits is the status line, which carries
+    /// nothing Claude Code can act on until a first event follows it. In exchange, an upstream
+    /// that fails before anything was produced is answered with a real error status (429, 529,
+    /// 500…) that Claude Code's retry logic understands, instead of 200 and a lone `error`
+    /// event. The cost is that a client timing out on the head now waits for the first event:
+    /// acceptable, since a vendor silent for that long is broken either way. Once any bytes
+    /// have gone out, a later failure can only be the `error` event inside the stream.
+    private func transcodeStream(_ response: InboundResponse, transcoder: StreamTranscoder, vendor: Vendor,
+                                 _ reply: ReplyWriter) async throws {
+        var transcoder = transcoder
+        let headers = transcoder.responseHeaders
+        // Writes one piece of output; false when it was a lone error that ended the reply.
+        func emit(_ out: Data) async throws -> Bool {
+            guard !out.isEmpty else { return true }
+            if !reply.isHeadSent {
+                if let error = Self.soleErrorEvent(out) {
+                    try await reply.send(Self.completeReply(error, headers: HTTPHeaders()))
+                    return false
+                }
+                try await reply.head(200, headers)
+            }
+            try await reply.write(out)
+            return true
         }
 
-        try await reply.head(200, transcoder.responseHeaders)
         var failed = false
         do {
             for try await chunk in response.body {
-                let out = transcoder.feed(chunk)
-                if !out.isEmpty { try await reply.write(out) }
+                guard try await emit(transcoder.feed(chunk)) else { return }
             }
         } catch is ClientGone {
             throw ClientGone()
@@ -389,12 +429,45 @@ public final class GatewayCore: GatewayHandling, @unchecked Sendable {
             failed = true
         }
         if Task.isCancelled {
+            // With no head yet, `handle` completes the reply with an error instead.
             try await reply.end()
             return
         }
         let tail = failed ? transcoder.fail("The reply from \(vendor.displayName) broke off.") : transcoder.finish()
-        if !tail.isEmpty { try await reply.write(tail) }
+        guard try await emit(tail) else { return }
+        try await reply.head(200, headers)
         try await reply.end()
+    }
+
+    /// Collects a non-streamed transcoded reply and sends it with the status its body calls for.
+    /// The head cannot go first here: a failure detected while reading upstream turns the whole
+    /// body into an Anthropic error object, and Claude Code reads the status before the body.
+    private func transcodeSingle(_ response: InboundResponse, transcoder: StreamTranscoder, vendor: Vendor,
+                                 _ reply: ReplyWriter) async throws {
+        var transcoder = transcoder
+        let tooLarge = GatewayReply.error(status: 502, type: "api_error",
+                                          message: "The reply from \(vendor.displayName) was too large.")
+        var body = Data()
+        var failed = false
+        do {
+            for try await chunk in response.body {
+                body.append(transcoder.feed(chunk))
+                if body.count > Self.maxSingleReplyBytes { break }
+            }
+        } catch {
+            failed = true
+        }
+        // Cancelled: `handle` completes the reply with an error, since nothing was sent yet.
+        try Task.checkCancellation()
+        if body.count <= Self.maxSingleReplyBytes {
+            body.append(failed ? transcoder.fail("The reply from \(vendor.displayName) broke off.")
+                               : transcoder.finish())
+        }
+        guard body.count <= Self.maxSingleReplyBytes else {
+            try await reply.send(tooLarge)
+            return
+        }
+        try await reply.send(Self.completeReply(body, headers: transcoder.responseHeaders))
     }
 
     private func relayError(_ response: InboundResponse, body: Data, adapter: VendorAdapter,
@@ -414,6 +487,45 @@ public final class GatewayCore: GatewayHandling, @unchecked Sendable {
             !droppedReplyHeaders.contains($0.name.lowercased())
                 && HTTPHeaders.isValidName($0.name) && HTTPHeaders.isValidValue($0.value)
         })
+    }
+
+    // MARK: Transcoded reply framing
+
+    /// The most a non-streamed transcoded reply may hold in memory before it is refused.
+    static let maxSingleReplyBytes = 64 << 20
+
+    /// True only when the request's top-level `stream` member is the JSON literal `true`, which
+    /// is how the Messages API decides it too; a missing key, `false`, a number or unreadable
+    /// JSON all mean one reply.
+    static func isStreaming(_ body: Data) -> Bool {
+        (try? JSONValue(data: body))?["stream"]?.asBool == true
+    }
+
+    /// A finished JSON body as one reply. An Anthropic error object (`"type": "error"`) gets the
+    /// status Anthropic would have sent for its `error.type`, anything else 200.
+    static func completeReply(_ body: Data, headers: HTTPHeaders) -> GatewayReply {
+        var h = relayable(headers)
+        h.set("content-type", "application/json")
+        h.set("content-length", String(body.count))
+        let status = errorType(body).map(AnthropicStreamWriter.httpStatusForFailure(type:)) ?? 200
+        return GatewayReply(status: status, headers: h, body: body)
+    }
+
+    /// The `error.type` of an Anthropic error object ("" when it names none); nil for anything
+    /// that is not one.
+    static func errorType(_ body: Data) -> String? {
+        guard let value = try? JSONValue(data: body), value["type"]?.asString == "error" else { return nil }
+        return value["error"]?["type"]?.asString ?? ""
+    }
+
+    /// The error object carried by `out` when it is exactly one SSE `error` event and nothing
+    /// else; output that already holds part of a message is not an error reply.
+    static func soleErrorEvent(_ out: Data) -> Data? {
+        var parser = SSEParser()
+        let events = parser.feed(out)
+        guard events.count == 1, let event = events.first, event.event == "error" else { return nil }
+        let data = Data(event.data.utf8)
+        return errorType(data) == nil ? nil : data
     }
 
     // MARK: Helpers
@@ -483,6 +595,9 @@ private final class ReplyWriter {
     private var ended = false
 
     init(_ sink: ResponseSink) { self.sink = sink }
+
+    /// Whether the status line is already decided; a transcoded stream holds it back.
+    var isHeadSent: Bool { headSent }
 
     func head(_ status: Int, _ headers: HTTPHeaders) async throws {
         guard !headSent, !ended else { return }

@@ -395,6 +395,210 @@ final class GatewayCoreTests: XCTestCase {
         XCTAssertTrue(transport.requests.isEmpty)
     }
 
+    // MARK: Transcoded reply status
+
+    /// Every error type a transcoder may report, with the status Anthropic would have sent.
+    private let errorStatuses: [(String, Int)] = [
+        ("rate_limit_error", 429), ("overloaded_error", 529), ("invalid_request_error", 400),
+        ("authentication_error", 401), ("permission_error", 403), ("not_found_error", 404),
+        ("request_too_large", 413), ("api_error", 500), ("something_new", 500),
+    ]
+
+    private func errorObject(_ type: String) -> Data {
+        Data(#"{"type":"error","error":{"type":"\#(type)","message":"upstream said no"}}"#.utf8)
+    }
+
+    private func errorEvent(_ type: String) -> Data {
+        SSEEvent(event: "error", data: String(decoding: errorObject(type), as: UTF8.self)).encoded
+    }
+
+    private func useTranscoder(_ make: @escaping () -> StreamTranscoder) {
+        useRoute([RouteTarget(accountID: openAI.id)])
+        openAIAdapter.makeTranscoder = make
+    }
+
+    /// Waits until the sink holds `count` parts; a short deadline keeps a regression from hanging.
+    private func waitForParts(_ sink: CollectingSink, _ count: Int) async {
+        let deadline = Date().addingTimeInterval(5)
+        while sink.parts.count < count && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
+    func testOnlyALiteralTrueStreamMemberMeansStreaming() {
+        XCTAssertTrue(GatewayCore.isStreaming(Data(#"{"model":"m","stream":true}"#.utf8)))
+        for body in [#"{"model":"m"}"#, #"{"stream":false}"#, #"{"stream":1}"#, #"{"stream":"true"}"#,
+                     #"{"nested":{"stream":true}}"#, "not json", ""] {
+            XCTAssertFalse(GatewayCore.isStreaming(Data(body.utf8)), body)
+        }
+    }
+
+    func testNonStreamingSuccessIsCollectedAndSentWithItsLength() async {
+        let message = Data(#"{"type":"message","id":"msg_1","content":[]}"#.utf8)
+        useTranscoder { ScriptedTranscoder(streaming: false, onFinish: { message }) }
+        for body in [#"{"model":"m"}"#, #"{"model":"m","stream":false}"#] {
+            transport.script(.reply(200, chunks: ["a", "b"]))
+            let sink = await run(messages(body))
+            XCTAssertEqual(sink.parts, [
+                .head(200, HTTPHeaders([("content-type", "application/json"),
+                                        ("content-length", String(message.count))])),
+                .write(message), .end,
+            ])
+        }
+    }
+
+    func testNonStreamingUpstreamBreakingOffGetsTheErrorsStatus() async {
+        for (type, status) in errorStatuses {
+            useTranscoder { [errorObject] in
+                ScriptedTranscoder(streaming: false, onFinish: { Data("unexpected".utf8) },
+                                   onFail: { _ in errorObject(type) })
+            }
+            transport.script(.reply(200, chunks: ["a"], failsAfterChunks: true))
+            let sink = await run(messages(#"{"model":"m"}"#))
+            XCTAssertEqual(sink.status, status, type)
+            XCTAssertEqual(sink.headers["content-type"], "application/json", type)
+            XCTAssertEqual(sink.headers["content-length"], String(errorObject(type).count), type)
+            XCTAssertEqual(sink.body, errorObject(type), type)
+            XCTAssertTrue(sink.isCompleteExactlyOnce, type)
+        }
+    }
+
+    func testNonStreamingErrorBodyFromFinishGetsTheErrorsStatus() async {
+        for (type, status) in errorStatuses {
+            useTranscoder { [errorObject] in ScriptedTranscoder(streaming: false, onFinish: { errorObject(type) }) }
+            transport.script(.reply(200, chunks: []))
+            let sink = await run(messages(#"{"model":"m"}"#))
+            XCTAssertEqual(sink.status, status, type)
+            XCTAssertEqual(sink.body, errorObject(type), type)
+            XCTAssertTrue(sink.isCompleteExactlyOnce, type)
+        }
+    }
+
+    func testNonStreamingReplyOverTheBufferLimitIsRefusedWith502() async {
+        let half = GatewayCore.maxSingleReplyBytes / 2 + 1
+        useTranscoder {
+            ScriptedTranscoder(streaming: false, onFeed: { _ in Data(count: half) }, onFinish: { Data("END".utf8) })
+        }
+        transport.script(.reply(200, chunks: ["a", "b", "c"]))
+        let sink = await run(messages(#"{"model":"m"}"#))
+        XCTAssertEqual(sink.status, 502)
+        XCTAssertEqual(errorJSON(sink)["type"], "api_error")
+        XCTAssertTrue(sink.isCompleteExactlyOnce)
+        XCTAssertNil(sink.body.range(of: Data("END".utf8)))
+    }
+
+    func testStreamingSuccessIsRelayedBeforeTheUpstreamEnds() async {
+        useTranscoder {
+            ScriptedTranscoder(streaming: true, onFeed: { Data("<\(String(decoding: $0, as: UTF8.self))>".utf8) },
+                               onFinish: { Data("END".utf8) })
+        }
+        let (body, upstream) = AsyncThrowingStream<Data, Error>.makeStream()
+        transport.script(.live(200, body))
+        let sink = CollectingSink()
+        let request = messages()
+        let core = core!
+        let task = Task { await core.handle(request, sink: sink) }
+        upstream.yield(Data("a".utf8))
+        await waitForParts(sink, 2)
+        XCTAssertEqual(sink.parts, [
+            .head(200, HTTPHeaders([("content-type", "text/event-stream"), ("cache-control", "no-cache")])),
+            .write(Data("<a>".utf8)),
+        ])
+        upstream.yield(Data("b".utf8))
+        upstream.finish()
+        await task.value
+        XCTAssertEqual(sink.writes, ["<a>", "<b>", "END"].map { Data($0.utf8) })
+        XCTAssertTrue(sink.isCompleteExactlyOnce)
+    }
+
+    func testStreamingFailureBeforeAnyByteGetsTheErrorsStatus() async {
+        for (type, status) in errorStatuses {
+            useTranscoder { [errorEvent] in ScriptedTranscoder(streaming: true, onFail: { _ in errorEvent(type) }) }
+            transport.script(.reply(200, chunks: ["ignored"], failsAfterChunks: true))
+            let sink = await run(messages())
+            XCTAssertEqual(sink.status, status, type)
+            XCTAssertEqual(sink.headers, HTTPHeaders([("content-type", "application/json"),
+                                                      ("content-length", String(errorObject(type).count))]), type)
+            XCTAssertEqual(sink.body, errorObject(type), type)
+            XCTAssertTrue(sink.isCompleteExactlyOnce, type)
+        }
+        // An empty upstream the transcoder itself reports as failed from `finish`.
+        useTranscoder { [errorEvent] in ScriptedTranscoder(streaming: true, onFinish: { errorEvent("overloaded_error") }) }
+        transport.script(.reply(200, chunks: []))
+        let empty = await run(messages())
+        XCTAssertEqual(empty.status, 529)
+        XCTAssertEqual(empty.body, errorObject("overloaded_error"))
+    }
+
+    func testStreamingFailureAfterBytesStaysAnErrorEventInTheStream() async {
+        let start = Data("event: message_start\ndata: {}\n\n".utf8)
+        useTranscoder { [errorEvent] in
+            ScriptedTranscoder(streaming: true, onFeed: { _ in start }, onFail: { _ in errorEvent("overloaded_error") })
+        }
+        transport.script(.reply(200, chunks: ["a"], failsAfterChunks: true))
+        let sink = await run(messages())
+        XCTAssertEqual(sink.status, 200)
+        XCTAssertEqual(sink.writes, [start, errorEvent("overloaded_error")])
+        XCTAssertTrue(sink.isCompleteExactlyOnce)
+
+        // Output that already starts a message is never turned into an error status.
+        useTranscoder { [errorEvent] in
+            ScriptedTranscoder(streaming: true, onFail: { _ in start + errorEvent("overloaded_error") })
+        }
+        transport.script(.reply(200, chunks: [], failsAfterChunks: true))
+        let together = await run(messages())
+        XCTAssertEqual(together.status, 200)
+        XCTAssertEqual(together.body, start + errorEvent("overloaded_error"))
+    }
+
+    func testStreamingCancellationEndsTheStreamWithoutATail() async {
+        useTranscoder { ScriptedTranscoder(streaming: true, onFeed: { $0 }, onFinish: { Data("END".utf8) }) }
+        let (body, upstream) = AsyncThrowingStream<Data, Error>.makeStream()
+        transport.script(.live(200, body))
+        let sink = CollectingSink()
+        let request = messages()
+        let core = core!
+        let task = Task { await core.handle(request, sink: sink) }
+        upstream.yield(Data("a".utf8))
+        await waitForParts(sink, 2)
+        task.cancel()
+        await task.value
+        XCTAssertEqual(sink.status, 200)
+        XCTAssertEqual(sink.writes, [Data("a".utf8)])
+        XCTAssertTrue(sink.isCompleteExactlyOnce)
+    }
+
+    func testCancellationBeforeAnyOutputRepliesWithAnErrorInBothModes() async {
+        for body in [#"{"model":"m","stream":true}"#, #"{"model":"m"}"#] {
+            let streaming = body.contains("stream")
+            useTranscoder { ScriptedTranscoder(streaming: streaming, onFinish: { Data("END".utf8) }) }
+            let (upstreamBody, upstream) = AsyncThrowingStream<Data, Error>.makeStream()
+            transport.script(.live(200, upstreamBody))
+            let sink = CollectingSink()
+            let request = messages(body)
+            let core = core!
+            let sent = transport.requests.count
+            let task = Task { await core.handle(request, sink: sink) }
+            upstream.yield(Data("a".utf8))
+            await waitForTransport(sent + 1)
+            task.cancel()
+            await task.value
+            XCTAssertEqual(sink.status, 502, body)
+            XCTAssertEqual(errorJSON(sink)["type"], "api_error", body)
+            XCTAssertNil(sink.body.range(of: Data("END".utf8)), body)
+            XCTAssertTrue(sink.isCompleteExactlyOnce, body)
+        }
+    }
+
+    private func waitForTransport(_ count: Int) async {
+        let deadline = Date().addingTimeInterval(5)
+        while transport.requests.count < count && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        // The core reaches the body loop right after the transport returns.
+        try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+
     // MARK: Other paths
 
     func testCountTokensAndModelsAreRelayedToAClaudeFirstTarget() async {
@@ -559,6 +763,8 @@ private final class FakeCredentials: CredentialSource, @unchecked Sendable {
 private final class FakeTransport: HTTPTransport, @unchecked Sendable {
     enum Step {
         case reply(Int, headers: [(String, String)] = [], chunks: [String] = [], failsAfterChunks: Bool = false)
+        /// A body the test feeds itself, to observe what reaches the sink before the upstream ends.
+        case live(Int, AsyncThrowingStream<Data, Error>)
         case error(Error)
 
         static func reply(_ status: Int, headers: [(String, String)] = [], body: String) -> Step {
@@ -584,6 +790,8 @@ private final class FakeTransport: HTTPTransport, @unchecked Sendable {
             throw FakeError(text: "unscripted request")
         case .error(let error):
             throw error
+        case .live(let status, let body):
+            return InboundResponse(status: status, headers: HTTPHeaders(), body: body)
         case .reply(let status, let headers, let chunks, let fails):
             let body = AsyncThrowingStream<Data, Error> { continuation in
                 for chunk in chunks { continuation.yield(Data(chunk.utf8)) }
@@ -607,6 +815,25 @@ private struct FakeTranscoder: StreamTranscoder {
     mutating func fail(_ message: String) -> Data { Data("FAIL:\(message)".utf8) }
 }
 
+/// Behaves like a real transcoder in the chosen mode: headers by `streaming`, output by closure.
+private struct ScriptedTranscoder: StreamTranscoder {
+    var streaming: Bool
+    var onFeed: (Data) -> Data = { _ in Data() }
+    var onFinish: () -> Data = { Data() }
+    var onFail: (String) -> Data = { _ in Data() }
+
+    var responseHeaders: HTTPHeaders {
+        streaming ? HTTPHeaders([("content-type", "text/event-stream"), ("cache-control", "no-cache")])
+            : HTTPHeaders([("content-type", "application/json")])
+    }
+
+    mutating func feed(_ chunk: Data) -> Data { onFeed(chunk) }
+
+    mutating func finish() -> Data { onFinish() }
+
+    mutating func fail(_ message: String) -> Data { onFail(message) }
+}
+
 /// Classifies by status: 2xx success, 429 limited (reset from `x-reset`), 401 unauthorized,
 /// 5xx transient, anything else other.
 private final class FakeAdapter: VendorAdapter, @unchecked Sendable {
@@ -615,6 +842,7 @@ private final class FakeAdapter: VendorAdapter, @unchecked Sendable {
     private let transcodes: Bool
     private let convertsErrors: Bool
     private var _buildError: AdapterError?
+    private var _makeTranscoder: (() -> StreamTranscoder)?
     private var _targets: [ResolvedTarget] = []
 
     init(host: String, transcodes: Bool = false, convertsErrors: Bool = false) {
@@ -626,6 +854,12 @@ private final class FakeAdapter: VendorAdapter, @unchecked Sendable {
     var buildError: AdapterError? {
         get { lock.withLock { _buildError } }
         set { lock.withLock { _buildError = newValue } }
+    }
+
+    /// Replaces `FakeTranscoder` for the replies that follow.
+    var makeTranscoder: (() -> StreamTranscoder)? {
+        get { lock.withLock { _makeTranscoder } }
+        set { lock.withLock { _makeTranscoder = newValue } }
     }
 
     var targets: [ResolvedTarget] { lock.withLock { _targets } }
@@ -656,7 +890,8 @@ private final class FakeAdapter: VendorAdapter, @unchecked Sendable {
     }
 
     func transcoder(for inbound: GatewayRequest, target: ResolvedTarget) -> StreamTranscoder? {
-        transcodes ? FakeTranscoder() : nil
+        guard transcodes else { return nil }
+        return makeTranscoder?() ?? FakeTranscoder()
     }
 
     func errorReply(status: Int, headers: HTTPHeaders, body: Data) -> GatewayReply? {
