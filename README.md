@@ -203,6 +203,97 @@ Manager with `MANAGER_SHELL_INTEGRATION=0`.
   started in its own terminals (your settings and hooks still apply). Costs are Claude
   Code's list-price estimates and may differ from your bill.
 
+### Accounts and routes
+Claude Code stays the harness, but its requests can be spread over several Claude, ChatGPT
+(Codex) and Gemini accounts, so one account reaching its limit doesn't stop work. Manager
+runs a small local gateway and starts `claude` in its terminals with `ANTHROPIC_BASE_URL`
+pointing at it. Claude accounts get Claude Code's requests as sent, with only the credential
+swapped. For OpenAI and Gemini accounts the request is translated and the streamed reply is
+converted back into Anthropic's format.
+
+- **Accounts:** there are six kinds, added in the Accounts window. Subscriptions sign in once
+  in a small terminal, through the vendor's own CLI; API keys are pasted.
+  - **Claude subscription:** Manager runs `claude setup-token` once. You sign in in the
+    browser, and the token it prints is saved for that account.
+  - **Claude API key**, **OpenAI API key** and **Gemini API key:** paste the key.
+  - **ChatGPT subscription:** Manager runs `codex login` with its own folder for that
+    account, so several ChatGPT logins stay apart. Only one Codex login can run at a time.
+    Manager finds `codex` on your `PATH`, in the usual install folders, or inside the
+    ChatGPT desktop app.
+  - **Gemini Google login:** Manager runs the Gemini CLI with its own folder for that
+    account. Press Enter, then sign in in the browser. Install the CLI first with
+    `npm install -g @google/gemini-cli`, and set up the OAuth client file (below). Paid and
+    Workspace logins can name a Google Cloud project; free logins leave it empty.
+- **Routes** are ordered failover chains. Each step is an account and a model:
+  - **As requested** keeps the model Claude Code asked for, so subagents and background
+    calls keep theirs. It only works for Claude accounts.
+  - OpenAI and Gemini steps need a named model (for example `gpt-5`), and can name an
+    optional small model for Claude Code's background requests (titles, summaries).
+  - Disabled accounts are skipped. A route with no usable account answers with an error
+    that says so.
+- **Default and per-terminal choice:** a Route popup in the toolbar sets the default for
+  every terminal, and one in each terminal's status bar overrides it. **Direct** means no
+  gateway: `claude` talks to Anthropic with this Mac's own login, as it always did. An
+  `ANTHROPIC_BASE_URL` you export yourself always wins over Manager's.
+- **What applies live:** a change of route, an edit to a route, and failover all apply to a
+  running session's next request. Moving a terminal between Direct and a route applies the
+  next time `claude` starts there. Until then, a session that was started on a route and
+  moved to Direct still passes through the gateway, but is sent with this Mac's own login
+  and no failover.
+- **Failover:** when an account answers that its plan or quota is used up, the same
+  request moves to the next account in the chain, and that account rests until the reset
+  time the vendor gave (5 minutes when it gave none). A rejected login rests until you sign
+  in again. Throttling and server errors that say nothing about the account are passed to
+  Claude Code, which retries them itself. When every account is resting, Claude Code shows
+  an error saying when the first one resets. **Skip to Next Account** rests the account
+  serving a terminal for 30 minutes. Rests are kept in memory only, so a relaunch starts
+  with every account available.
+- **Status:** Claude Code's status line in each routed terminal shows the account and model
+  that answered its latest request (`Work · gpt-5`). Each account shows its usage windows,
+  or that it is at its limit, skipped, not signed in or missing its key.
+- **Usage** comes from the rate-limit headers on each reply: Claude subscriptions report
+  their 5-hour and 7-day windows, and ChatGPT subscriptions report their plan windows.
+  OpenAI API keys and Gemini report none, so those accounts show only whether they are
+  ready.
+- **Security:** the gateway listens on loopback (`127.0.0.1`) only, on a port the OS
+  assigns. Every request must carry a secret made fresh at each launch in its URL path, a
+  `Host` naming that port, and no `Origin` (so browser pages are refused). It only talks to
+  a fixed list of vendor hosts over HTTPS and never follows redirects.
+
+#### Gemini OAuth client
+Gemini Google logins need the Gemini CLI's OAuth client id and secret, because Google only
+refreshes a login for the client that made it. They are published in the CLI's source
+(`packages/core/src/code_assist/oauth2.ts`, `OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET`) but
+are deliberately not in this repository. Copy them once into
+`~/Library/Application Support/Manager/accounts/gemini-oauth-client.json`:
+
+```json
+{ "client_id": "<OAUTH_CLIENT_ID from oauth2.ts>", "client_secret": "<OAUTH_CLIENT_SECRET from oauth2.ts>" }
+```
+
+Gemini API-key accounts don't need it.
+
+#### Caveats
+Read these before routing anything:
+
+- Anthropic documents gateways for Claude logins, but does not support routing Claude Code
+  to non-Claude models. OpenAI and Gemini routing is unofficial, and tool behaviour can
+  differ from Claude's.
+- ChatGPT-subscription and Gemini-Google-login routing reuse those CLIs' login tokens
+  against endpoints meant for those CLIs. That may be against those services' terms, and it
+  can stop working without notice.
+- Using several subscription accounts to get past plan limits may put those accounts at
+  risk. Requests routed to another Claude account still carry this Mac's own account id in
+  the request body.
+- Claude Code turns off Remote Control when a gateway base URL is set. Some of its own
+  traffic (telemetry, the connector list, startup checks) goes straight to Anthropic as this
+  Mac's own login, not through the gateway.
+- A conversation that fails over to another vendor loses its prompt cache, and the previous
+  vendor's reasoning blocks are dropped.
+- Only zsh terminals are integrated; `claude` in other shells always runs Direct.
+- Nothing here was verified against Google's servers, the OpenAI API-key path was not
+  exercised live, and the ChatGPT path was probed with one model only.
+
 ### Agent channel (`mgr`)
 A shared channel for everyone (agents and people) working in the same git repo, so that
 several agents can work on one project without overwriting each other.
@@ -377,6 +468,14 @@ New terminals start in the workspace folder you chose in the launcher or with �
 | `config.json` | `env` (variables for every terminal), `scrollbackLines` (default 5000, 100–100000), `haikuSummaries` (default `false`) |
 | `workspaces.json` | Recent folders and their last layouts. Written by the app. |
 | `templates/<name>.json` | One template per file. You can edit these by hand. |
+| `accounts.json` | Account kinds, labels, on/off and Gemini project ids. No secrets. Written by the app. |
+| `routing.json` | Routes and the default route. No secrets. Written by the app; hand edits are fine. |
+| `accounts/` | One owner-only folder per account: a `secret` file for API keys and Claude tokens, and `codex/` or `gemini/` holding that CLI's own login files. Also `gemini-oauth-client.json`. |
+
+If `accounts.json` or `routing.json` can't be read, Manager ignores it and saves nothing over
+it until you fix it. Secrets are stored as owner-only files (folders `0700`, files `0600`)
+rather than in the Keychain: the app is ad-hoc signed, so each rebuild would lose access to
+its Keychain items. Removing an account deletes its folder, including its CLI login.
 
 Example `config.json`:
 
@@ -404,6 +503,31 @@ by default:
   }
 }
 ```
+
+Example `routing.json`: two Claude accounts on **As requested** (`""`), then a ChatGPT
+account on `gpt-5` with a small model for background requests, used as the default route.
+Account ids are the ones in `accounts.json`:
+
+```json
+{
+  "routes": [
+    {
+      "id": "B0000000-0000-0000-0000-000000000001",
+      "name": "Spread",
+      "chain": [
+        { "accountID": "C0000000-0000-0000-0000-000000000001", "model": "" },
+        { "accountID": "C0000000-0000-0000-0000-000000000002", "model": "" },
+        { "accountID": "C0000000-0000-0000-0000-000000000003", "model": "gpt-5",
+          "smallModel": "gpt-5-mini" }
+      ]
+    }
+  ],
+  "defaultSelection": "route:B0000000-0000-0000-0000-000000000001"
+}
+```
+
+`defaultSelection` is `"direct"` or `"route:<id>"`. Chain steps whose account no longer
+exists are dropped when the file is loaded.
 
 ---
 
@@ -458,6 +582,7 @@ Sources/
     Summary/           Terminal summary rules, process command-line parsing
     Channel/           Agent channel: log, claims, identity, hooks, installer
     Process/           ProcessRunner: small subprocess helper (used for git)
+    Gateway/           Account gateway: loopback server, router, Claude/OpenAI/Gemini adapters, logins
   Manager/             AppKit application shell
     App/               AppDelegate, MainMenu, MainSplitViewController, Theme, SelfTest, Bench
     Keys/              KeyDispatcher (the one key path), KeymapStore, EditRouter
@@ -470,6 +595,8 @@ Sources/
     Agents/            Agent tree monitor, pill and panel
     Model/             Model dropdowns, profile editor, usage monitor, live switches
     Dashboard/         Dashboard tile: one card per terminal
+    Gateway/           GatewayController: accounts, routes and the running gateway
+    Accounts/          Accounts window, sign-in sheet, route editor and route menus
   mgr/                 The agent channel CLI
 Tests/ManagerKitTests/ Unit tests for ManagerKit
 Resources/Info.plist   App bundle metadata
