@@ -36,6 +36,7 @@ final class ModelCoordinator {
     private var attachments: [PaneID: Weak] = [:]
     private struct Weak { weak var value: ModelAttachment? }
     private var keyMonitor: Any?
+    private var gatewayObserver: NSObjectProtocol?
     private var timer: DispatchSourceTimer?
 
     private init() {
@@ -54,6 +55,14 @@ final class ModelCoordinator {
 
     func launchConfig(for s: ModelSelection) -> LaunchConfig { profiles.resolve(s) }
 
+    /// The launch config for one terminal: the models, plus the account gateway's address when
+    /// the terminal's route goes through it.
+    func launchConfig(for s: ModelSelection, pane: PaneID) -> LaunchConfig {
+        var config = profiles.resolve(s)
+        config.baseURL = GatewayController.shared.baseURL(for: pane)
+        return config
+    }
+
     /// Call once at launch, before any terminal starts.
     func prepare() {
         SessionRuntime.removeStale()
@@ -67,12 +76,19 @@ final class ModelCoordinator {
         } catch {
             NSLog("Manager: model integration disabled, runtime dir failed: \(error)")
         }
+        gatewayObserver = NotificationCenter.default.addObserver(
+            forName: GatewayController.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.gatewayDidChange() }
+        }
         installKeyMonitor()
     }
 
     /// Call on quit, after terminals have been shut down.
     func teardown() {
         usage?.stop()
+        if let gatewayObserver { NotificationCenter.default.removeObserver(gatewayObserver) }
+        gatewayObserver = nil
         timer?.cancel()
         timer = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -87,7 +103,7 @@ final class ModelCoordinator {
     func sessionEnvironment(for pane: PaneID, shell: String,
                             base: [String: String], globalEnv: [String: String]) -> [String: String?] {
         guard integrationReady, ShellIntegration.supports(shell: shell) else { return [:] }
-        do { try runtime.writeLaunch(launchConfig(for: global), for: pane) } catch { return [:] }
+        do { try runtime.writeLaunch(launchConfig(for: global, pane: pane), for: pane) } catch { return [:] }
         return ShellIntegration.environment(
             userZDOTDIR: globalEnv["ZDOTDIR"] ?? base["ZDOTDIR"],
             zdotdir: runtime.zdotdir.path,
@@ -118,10 +134,22 @@ final class ModelCoordinator {
         for a in liveAttachments { writeStatus(for: a) }
     }
 
+    /// A route, the serving account, usage or a cooldown changed: a terminal whose route moved
+    /// on or off the gateway gets a new launch file, and every status line is refreshed.
+    private func gatewayDidChange() {
+        for a in liveAttachments {
+            // Usage and serving updates arrive per request; only a moved route needs a rewrite.
+            if launchConfig(for: a.selection, pane: a.paneID) != a.applied { a.selectionsDidChange() }
+            writeStatus(for: a)
+        }
+    }
+
     /// The text a terminal's Claude status line shows: "<profile> · 5h 54% · 7d 28% · ctx 62% · cache 91%".
-    /// Each part after the profile appears only once it is known.
+    /// Each part after the profile appears only once it is known. A terminal routed through the
+    /// account gateway shows "<account> · <model>" right after the profile.
     func statusText(for a: ModelAttachment) -> String {
-        let parts = [profiles.displayName(a.selection), usage?.ledger.limitsText(now: Date()), usage?.paneText[a.paneID]]
+        let parts = [profiles.displayName(a.selection), GatewayController.shared.servingText(for: a.paneID),
+                     usage?.ledger.limitsText(now: Date()), usage?.paneText[a.paneID]]
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -133,6 +161,7 @@ final class ModelCoordinator {
     func unregister(_ pane: PaneID) {
         attachments[pane] = nil
         runtime.removePane(pane)
+        GatewayController.shared.removePane(pane)
     }
 
     private var liveAttachments: [ModelAttachment] {

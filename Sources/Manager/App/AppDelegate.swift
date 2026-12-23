@@ -20,7 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let config = ConfigController(store: AppDelegate.store)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Before any terminal spawns: they need the shell integration it writes.
+        // Before any terminal spawns: they need the gateway's address and the shell integration.
+        GatewayController.shared.prepare(store: AppDelegate.store)
         ModelCoordinator.shared.prepare()
         mainSplit = MainSplitViewController()
         editRouter = EditRouter()
@@ -200,5 +201,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         workspaces.saveCurrent() // before shells die, while cwds are still readable
         mainSplit.tiles.shutdown()
         ModelCoordinator.shared.teardown()
+        GatewayController.shared.teardown()
     }
 }

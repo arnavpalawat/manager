@@ -53,7 +53,7 @@ final class ModelAttachment: NSObject {
         paneID = pane.paneID
         view = NSStackView(views: [askLabel, switchNowButton, nextLaunchButton, queuedLabel, popup])
         // The terminal was spawned with the global config (see ModelCoordinator.sessionEnvironment).
-        applied = coordinator.launchConfig(for: coordinator.global)
+        applied = coordinator.launchConfig(for: coordinator.global, pane: pane.paneID)
         live = applied.orchestrator
         super.init()
 
@@ -138,7 +138,7 @@ final class ModelAttachment: NSObject {
     /// Write the launch file if the resolved config changed; switch a live session's main
     /// model only if that part changed (subagent/fallback can only apply at the next launch).
     private func apply() {
-        let config = coordinator.launchConfig(for: selection)
+        let config = coordinator.launchConfig(for: selection, pane: paneID)
         guard config != applied else { return }
         syncLiveToSession() // before `applied` moves: it is what a restarted session launched with
         applied = config
