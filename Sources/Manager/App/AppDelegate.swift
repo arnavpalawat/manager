@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var keymapObserver: NSObjectProtocol?
     /// Created on first use, kept for the app's lifetime.
     private(set) var shortcuts: ShortcutsWindowController?
+    /// Created on first use, kept for the app's lifetime.
+    private(set) var accounts: AccountsWindowController?
 
     /// Test/bench runs use a throwaway store so they never read or write the user's settings.
     static let isTestRun = CommandLine.arguments.contains { $0 == "--selftest" || $0.hasPrefix("--bench") }
@@ -62,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.toolbar = toolbar.toolbar
         installRootPicker()
         ModelCoordinator.shared.onEditProfiles = { [weak self] in self?.editProfiles() }
+        installAccounts()
         window.toolbarStyle = .unified
         window.contentViewController = mainSplit
         window.setFrameAutosaveName("ManagerMainWindow")
@@ -95,6 +98,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if case .profile(let id) = coord.global { current = id }
         let editor = ProfileEditorController(profiles: coord.profiles, selecting: current)
         editor.onSave = { coord.setProfiles($0) }
+        mainSplit.presentAsSheet(editor)
+    }
+
+    // MARK: Accounts and routes
+
+    /// Route menus and the app menu open the Accounts window and the route editor through here.
+    @MainActor private func installAccounts() {
+        GatewayController.shared.onShowAccounts = { [weak self] in self?.showAccounts(nil) }
+        GatewayController.shared.onEditRoutes = { [weak self] in self?.editRoutes() }
+        let item = NSMenuItem(title: "Accounts…", action: #selector(showAccounts(_:)), keyEquivalent: "")
+        item.target = self
+        NSApp.mainMenu?.item(at: 0)?.submenu?.insertItem(item, at: 1)
+    }
+
+    @MainActor @objc func showAccounts(_ sender: Any?) {
+        if accounts == nil {
+            let controller = AccountsWindowController()
+            controller.onSignIn = { account, window in SignInSheetController.present(for: account, over: window) }
+            accounts = controller
+        }
+        accounts?.showWindow(sender)
+        accounts?.window?.makeKeyAndOrderFront(sender)
+    }
+
+    /// "Edit Routes…" from any route menu or the Accounts window: one sheet on the main window.
+    @MainActor func editRoutes() {
+        guard mainSplit.presentedViewControllers?.isEmpty ?? true else { return }
+        let gateway = GatewayController.shared
+        var current: UUID?
+        if case .route(let id) = gateway.routing.defaultSelection { current = id }
+        let editor = RouteEditorController(routing: gateway.routing, accounts: gateway.accounts, selecting: current)
+        editor.onSave = { gateway.setRoutes($0) }
+        window.makeKeyAndOrderFront(nil)
         mainSplit.presentAsSheet(editor)
     }
 
