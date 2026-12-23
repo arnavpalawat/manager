@@ -31,9 +31,12 @@ public struct ClaudeAdapter: VendorAdapter {
         try Self.applyCredential(target.credential, to: &headers)
 
         var body = inbound.body
-        if case .named(let model) = target.model, inbound.method == "POST", Self.carriesModel(inbound.path) {
-            guard TargetModel.isValidName(model) else { throw AdapterError.unsupported("invalid model name") }
-            body = try Self.replacingModel(in: inbound.body, with: model)
+        if inbound.method == "POST", Self.carriesModel(inbound.path) {
+            body = Self.strippingForeignThinking(from: body)
+            if case .named(let model) = target.model {
+                guard TargetModel.isValidName(model) else { throw AdapterError.unsupported("invalid model name") }
+                body = try Self.replacingModel(in: body, with: model)
+            }
         }
         return OutboundRequest(method: inbound.method, url: url, headers: headers, body: body)
     }
@@ -138,6 +141,106 @@ public struct ClaudeAdapter: VendorAdapter {
     }
 
     // MARK: Body
+
+    /// What an assistant message's content becomes when every block in it was foreign thinking.
+    /// The API rejects an empty content array, and dropping the message would leave two user
+    /// turns in a row (or orphan the tool results that follow), so a short visible placeholder
+    /// keeps the turn structure intact.
+    static let emptyAssistantPlaceholder = "(no visible reply)"
+
+    /// The prefix the OpenAI and Gemini translators put on every thinking `signature` (and could
+    /// put on `redacted_thinking` data) they mint. Anthropic did not issue these and rejects them.
+    static let foreignSignaturePrefix = "mgr1."
+
+    /// Removes thinking that Anthropic did not issue from assistant messages. After the route
+    /// fails over from OpenAI or Gemini to a Claude account mid-conversation, Claude Code's history
+    /// holds thinking blocks signed by our translators (`mgr1.…`) or, from Gemini, with an empty
+    /// signature; Anthropic verifies thinking signatures and would refuse the whole request.
+    /// Removed: `thinking` blocks whose signature is missing, empty or starts with `mgr1.`, and
+    /// `redacted_thinking` blocks whose data starts with `mgr1.`. Real Claude thinking and the
+    /// top-level `thinking` config are left alone.
+    ///
+    /// The common case stays byte-for-byte pass-through: a single scan looks for the marker bytes
+    /// first, and only a body containing one is parsed. Even then the original bytes are returned
+    /// unless a block was actually removed. When one was, the body is re-serialized through
+    /// `JSONValue`, which keeps member order and exact integers but not the original whitespace,
+    /// escapes or duplicate keys (and may therefore move some keys); that only ever happens on a
+    /// cross-vendor conversation. A thinking block with no `signature` key at all is only noticed
+    /// when another marker made the body worth parsing. A body that is not valid JSON is
+    /// forwarded unchanged and left for Anthropic to judge.
+    static func strippingForeignThinking(from body: Data) -> Data {
+        guard containsForeignThinkingMarker(body),
+              case .object(var root)? = try? JSONValue(data: body),
+              let messages = root["messages"]?.asArray
+        else { return body }
+        var changed = false
+        let cleaned = messages.map { message -> JSONValue in
+            guard var object = message.asObject, object["role"]?.asString == "assistant",
+                  let content = object["content"]?.asArray else { return message }
+            let kept = content.filter { !isForeignThinking($0) }
+            guard kept.count != content.count else { return message }
+            changed = true
+            object["content"] = kept.isEmpty
+                ? [["type": "text", "text": .string(emptyAssistantPlaceholder)]]
+                : .array(kept)
+            return .object(object)
+        }
+        guard changed else { return body }
+        root["messages"] = .array(cleaned)
+        return JSONValue.object(root).serialized()
+    }
+
+    static func isForeignThinking(_ block: JSONValue) -> Bool {
+        switch block["type"]?.asString {
+        case "thinking":
+            guard let signature = block["signature"]?.asString else { return true }
+            return signature.isEmpty || signature.hasPrefix(foreignSignaturePrefix)
+        case "redacted_thinking":
+            return block["data"]?.asString?.hasPrefix(foreignSignaturePrefix) ?? false
+        default:
+            return false
+        }
+    }
+
+    /// True when the bytes contain `mgr1.` anywhere or an empty `"signature"` value (with any JSON
+    /// whitespace around the colon). A false positive only costs a parse. A key spelled with
+    /// escapes (`"signature"`) would be missed; Claude Code serializes plain keys.
+    static func containsForeignThinkingMarker(_ body: Data) -> Bool {
+        let marker = Array(foreignSignaturePrefix.utf8)
+        let key = Array("\"signature\"".utf8)
+        return body.withUnsafeBytes { raw -> Bool in
+            let b = raw.bindMemory(to: UInt8.self)
+            func matches(_ pattern: [UInt8], at i: Int) -> Bool {
+                guard i + pattern.count <= b.count else { return false }
+                for n in pattern.indices where b[i + n] != pattern[n] { return false }
+                return true
+            }
+            func skipSpace(_ from: Int) -> Int {
+                var i = from
+                while i < b.count, b[i] == 0x20 || b[i] == 0x09 || b[i] == 0x0A || b[i] == 0x0D { i += 1 }
+                return i
+            }
+            var i = 0
+            while i < b.count {
+                switch b[i] {
+                case marker[0]:
+                    if matches(marker, at: i) { return true }
+                case key[0]:
+                    if matches(key, at: i) {
+                        var j = skipSpace(i + key.count)
+                        if j < b.count, b[j] == UInt8(ascii: ":") {
+                            j = skipSpace(j + 1)
+                            if matches([0x22, 0x22], at: j) { return true }
+                        }
+                    }
+                default:
+                    break
+                }
+                i += 1
+            }
+            return false
+        }
+    }
 
     /// Replaces the value of every top-level `"model"` key and leaves every other byte as sent,
     /// so prompt-cache keys and fields this code does not know about are unaffected. The body is

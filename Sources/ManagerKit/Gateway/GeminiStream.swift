@@ -4,6 +4,14 @@ import Foundation
 // one `GenerateContentResponse` (wrapped in `{"response": …}` by Code Assist); there is no end
 // sentinel, the stream simply ends. All Anthropic event bookkeeping is AnthropicStreamWriter's.
 
+extension GeminiThoughtSignature {
+    /// The `signature` of a thought block Gemini never signed. It carries this adapter's prefix,
+    /// so the Claude adapter strips it like any other translated thinking, but no backend
+    /// segment: `decode` expects `mgr1.gemini.<backend>.` and returns nil for it on both
+    /// backends, which the request translator already reads as "no signature to re-attach".
+    public static let unsigned = prefix + "none"
+}
+
 /// Converts one Gemini reply for Claude Code. Always reads Gemini's streaming reply; the writer
 /// produces SSE or a single JSON message depending on what Claude Code asked for.
 public struct GeminiStreamTranscoder: StreamTranscoder {
@@ -160,15 +168,16 @@ public struct GeminiStreamTranscoder: StreamTranscoder {
     }
 
     /// Ends an open thought block with this backend's signature, taken from the part that ended
-    /// it (where Gemini puts it) or the last one seen on a thought part. Without one the block
-    /// is closed by the writer when the next block opens, and carries an empty signature.
+    /// it (where Gemini puts it) or the last one seen on a thought part. Without one (Gemini can
+    /// think, write text, and only then sign the call that follows) the block gets
+    /// `GeminiThoughtSignature.unsigned`, so Claude Code never stores a thinking block with an
+    /// empty signature that a later request to Anthropic would carry.
     private mutating func closeThought(signature: String?) -> Data {
         guard thoughtOpen else { return Data() }
         thoughtOpen = false
-        guard let raw = signature ?? lastThoughtSignature,
-              let encoded = GeminiThoughtSignature.encode(raw, backend: backend)
-        else { return Data() }
-        return writer.thinkingSignature(encoded)
+        let raw = signature ?? lastThoughtSignature
+        let encoded = raw.flatMap { GeminiThoughtSignature.encode($0, backend: backend) }
+        return writer.thinkingSignature(encoded ?? GeminiThoughtSignature.unsigned)
     }
 
     // MARK: Helpers

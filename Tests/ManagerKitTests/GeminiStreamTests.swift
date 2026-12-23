@@ -129,13 +129,65 @@ final class GeminiStreamTests: XCTestCase {
         ] + end("end_turn"))
     }
 
-    func testThoughtWithoutAnySignatureClosesWithAnEmptySignature() {
+    func testThoughtWithoutAnySignatureClosesWithTheUnsignedMarker() {
         var t = transcoder()
         let out = run(&t, [sse(chunk([["text": "hmm", "thought": true], ["text": "ok"]], finish: "STOP"))])
         assertEvents(events(out), [
             start(), blockStart(0, thinkingBlock), delta(0, ["type": "thinking_delta", "thinking": "hmm"]),
+            delta(0, ["type": "signature_delta", "signature": .string(GeminiThoughtSignature.unsigned)]),
             blockStop(0), blockStart(1, textBlock), delta(1, ["type": "text_delta", "text": "ok"]), blockStop(1),
         ] + end("end_turn"))
+    }
+
+    func testThoughtOpenAtTheEndOfTheStreamClosesWithTheUnsignedMarker() {
+        var t = transcoder()
+        let out = run(&t, [sse(chunk([["text": "hmm", "thought": true]], finish: "STOP"))])
+        let got = events(out)
+        XCTAssertEqual(got[3], delta(0, ["type": "signature_delta",
+                                         "signature": .string(GeminiThoughtSignature.unsigned)]))
+        XCTAssertEqual(got[4], blockStop(0))
+    }
+
+    func testImplausibleSignatureFallsBackToTheUnsignedMarker() {
+        var t = transcoder()
+        let out = run(&t, [sse(chunk([["text": "hmm", "thought": true],
+                                      ["text": "ok", "thoughtSignature": "not a signature!"]], finish: "STOP"))])
+        XCTAssertEqual(events(out)[3], delta(0, ["type": "signature_delta",
+                                                 "signature": .string(GeminiThoughtSignature.unsigned)]))
+    }
+
+    /// The marker must carry the shared prefix (so the Claude adapter strips it) and must never
+    /// decode to a Gemini signature on either backend (so it is never sent back to Google).
+    func testUnsignedMarkerIsPrefixedAndDecodesToNothing() {
+        XCTAssertTrue(GeminiThoughtSignature.unsigned.hasPrefix(ClaudeAdapter.foreignSignaturePrefix))
+        XCTAssertTrue(GeminiThoughtSignature.unsigned.hasPrefix(GeminiThoughtSignature.prefix))
+        XCTAssertNil(GeminiThoughtSignature.decode(GeminiThoughtSignature.unsigned, backend: .apiKey))
+        XCTAssertNil(GeminiThoughtSignature.decode(GeminiThoughtSignature.unsigned, backend: .codeAssist))
+        XCTAssertNil(OpenAIReasoningSignature.decode(GeminiThoughtSignature.unsigned, backend: .apiKey))
+    }
+
+    /// Replayed to Gemini, an unsigned thinking block contributes no signature, so the call after
+    /// it gets the Gemini CLI's sentinel exactly as if the thinking block were absent.
+    func testUnsignedThinkingReplayedToGeminiGivesTheCallTheSentinel() throws {
+        let json: JSONValue = [
+            "model": "claude-sonnet-4-5", "max_tokens": 1024,
+            "messages": [
+                ["role": "user", "content": "hi"],
+                ["role": "assistant", "content": [
+                    ["type": "thinking", "thinking": "plan", "signature": .string(GeminiThoughtSignature.unsigned)],
+                    ["type": "tool_use", "id": "c1", "name": "Read", "input": ["path": "a"]],
+                ]],
+                ["role": "user", "content": [["type": "tool_result", "tool_use_id": "c1", "content": "x"]]],
+            ],
+        ]
+        let request = try AnthropicRequest.parse(json.serialized())
+        for backend in [GeminiBackend.apiKey, .codeAssist] {
+            let body = JSONValue.object(GeminiRequest.body(request, model: "gemini-2.5-pro", backend: backend,
+                                                           names: GeminiToolNames(request: request)))
+            let parts = body["contents"]?[1]?["parts"]?.asArray ?? []
+            XCTAssertEqual(parts.count, 1)
+            XCTAssertEqual(parts.first?["thoughtSignature"], .string(GeminiThoughtSignature.skipValidator))
+        }
     }
 
     func testSingleFunctionCallKeepsItsIdAndRemembersItsSignature() {
@@ -367,9 +419,9 @@ final class GeminiStreamTests: XCTestCase {
         XCTAssertEqual(body, [
             "id": "msg_test", "type": "message", "role": "assistant", "model": "gemini-2.5-pro",
             "content": [
-                // The signature arrived on the call after the text, so the thinking block has
-                // none; the call's signature is remembered by id instead.
-                ["type": "thinking", "thinking": "think", "signature": ""],
+                // The signature arrived on the call after the text, so the thinking block gets
+                // the unsigned marker; the call's signature is remembered by id instead.
+                ["type": "thinking", "thinking": "think", "signature": .string(GeminiThoughtSignature.unsigned)],
                 ["type": "text", "text": "Running it."],
                 ["type": "tool_use", "id": "c1", "name": "Bash", "input": ["command": "ls"]],
             ],

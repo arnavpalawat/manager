@@ -268,6 +268,171 @@ final class ClaudeAdapterTests: XCTestCase {
                                                          target: target(.clientOwn, model: .named("a\",\"b"))))
     }
 
+    // MARK: Foreign thinking
+
+    private let claudeSignature = "EqQBCkgIARABGAIiQL7Xk3m+real/claude+sig=="
+    private let openAISignature = "mgr1.openai.eyJiIjoiYXBpIn0"
+    private let geminiSignature = "mgr1.gemini.api.U0lH"
+
+    private func thinking(_ text: String, _ signature: String?) -> JSONValue {
+        var o: JSONObject = ["type": "thinking", "thinking": .string(text)]
+        if let signature { o["signature"] = .string(signature) }
+        return .object(o)
+    }
+
+    private func messagesBody(_ messages: [JSONValue], extra: JSONObject = [:]) -> Data {
+        var o: JSONObject = ["model": "claude-sonnet-4-5", "max_tokens": 1024, "messages": .array(messages)]
+        for (key, value) in extra { o[key] = value }
+        return JSONValue.object(o).serialized()
+    }
+
+    private func forwarded(_ body: Data, path: String = "/v1/messages",
+                           model: TargetModel = .asRequested) throws -> Data {
+        try adapter.upstreamRequest(request(path: path, body: body), target: target(.clientOwn, model: model)).body
+    }
+
+    func testBodyWithoutMarkersIsForwardedByteForByteEvenWithRealThinking() throws {
+        let text = #"{ "model":"m", "messages":[{"role":"assistant","content":[{"type":"thinking","#
+            + #""thinking":"t","signature" : "EqQB/x=="},{"type":"redacted_thinking","data":"EmwK"}]}],"#
+            + "\n" + #" "thinking":{"type":"enabled","budget_tokens":2048}, "x":[1.50,"é"] }"#
+        let raw = Data(text.utf8)
+        XCTAssertFalse(ClaudeAdapter.containsForeignThinkingMarker(raw))
+        XCTAssertEqual(try forwarded(raw), raw)
+    }
+
+    func testMarkerOnlyInUserTextLeavesTheBodyAsSent() throws {
+        let raw = messagesBody([
+            ["role": "user", "content": "explain the mgr1.openai. prefix and \"signature\": \"\" in JSON"],
+            ["role": "assistant", "content": [thinking("t", claudeSignature), ["type": "text", "text": "ok"]]],
+        ])
+        XCTAssertTrue(ClaudeAdapter.containsForeignThinkingMarker(raw))
+        let out = try forwarded(raw)
+        XCTAssertEqual(try JSONValue(data: out), try JSONValue(data: raw))
+        XCTAssertEqual(out, raw)
+    }
+
+    func testMarkerScanAcceptsWhitespaceAroundTheColon() {
+        for text in [#"{"signature":""}"#, #"{"signature" : "" }"#, "{\"signature\"\n:\t\"\"}"] {
+            XCTAssertTrue(ClaudeAdapter.containsForeignThinkingMarker(Data(text.utf8)), text)
+        }
+        for text in [#"{"signature":"x"}"#, #"{"signature":"\"\""}"#, #"{"signatures":""}"#, "mgr1", ""] {
+            XCTAssertFalse(ClaudeAdapter.containsForeignThinkingMarker(Data(text.utf8)), text)
+        }
+    }
+
+    func testForeignAndEmptySignatureThinkingIsRemovedAtEveryPosition() throws {
+        let call: JSONValue = ["type": "tool_use", "id": "call_abc", "name": "Read", "input": ["path": "a"]]
+        let raw = messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [thinking("a", openAISignature), ["type": "text", "text": "one"]]],
+            ["role": "user", "content": "more"],
+            ["role": "assistant", "content": [["type": "text", "text": "two"], thinking("b", ""), call]],
+            ["role": "user", "content": [["type": "tool_result", "tool_use_id": "call_abc", "content": "x"]]],
+            ["role": "assistant", "content": [["type": "text", "text": "three"], thinking("c", geminiSignature),
+                                              thinking("d", nil)]],
+            ["role": "user", "content": "last"],
+        ])
+        let out = try JSONValue(data: try forwarded(raw))
+        let expected = try JSONValue(data: messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [["type": "text", "text": "one"]]],
+            ["role": "user", "content": "more"],
+            ["role": "assistant", "content": [["type": "text", "text": "two"], call]],
+            ["role": "user", "content": [["type": "tool_result", "tool_use_id": "call_abc", "content": "x"]]],
+            ["role": "assistant", "content": [["type": "text", "text": "three"]]],
+            ["role": "user", "content": "last"],
+        ]))
+        XCTAssertEqual(out, expected)
+    }
+
+    func testRealClaudeThinkingIsKeptNextToRemovedForeignThinking() throws {
+        let raw = messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [thinking("mine", claudeSignature), thinking("theirs", geminiSignature),
+                                              ["type": "text", "text": "ok"]]],
+            ["role": "user", "content": "go"],
+        ], extra: ["thinking": ["type": "enabled", "budget_tokens": 4096]])
+        let out = try JSONValue(data: try forwarded(raw))
+        XCTAssertEqual(out["messages"]?[1]?["content"],
+                       [thinking("mine", claudeSignature), ["type": "text", "text": "ok"]])
+        XCTAssertEqual(out["thinking"], ["type": "enabled", "budget_tokens": 4096])
+    }
+
+    func testOnlyAssistantMessagesAreEdited() throws {
+        // Thinking in a user message is not ours to judge; Anthropic decides what to do with it.
+        let raw = messagesBody([["role": "user", "content": [thinking("odd", openAISignature)]]])
+        XCTAssertEqual(try forwarded(raw), raw)
+    }
+
+    func testRedactedThinkingIsRemovedOnlyWhenForeign() throws {
+        let raw = messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [
+                ["type": "redacted_thinking", "data": "mgr1.openai.abc"],
+                ["type": "redacted_thinking", "data": "EmwKAhgBEgy"],
+                ["type": "text", "text": "ok"],
+            ]],
+            ["role": "user", "content": "go"],
+        ])
+        let out = try JSONValue(data: try forwarded(raw))
+        XCTAssertEqual(out["messages"]?[1]?["content"],
+                       [["type": "redacted_thinking", "data": "EmwKAhgBEgy"], ["type": "text", "text": "ok"]])
+    }
+
+    func testAssistantMessageLeftEmptyGetsAPlaceholder() throws {
+        let raw = messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [thinking("only thoughts", "")]],
+            ["role": "user", "content": "again"],
+        ])
+        let out = try JSONValue(data: try forwarded(raw))
+        XCTAssertEqual(out["messages"]?[1], ["role": "assistant",
+                                              "content": [["type": "text", "text": "(no visible reply)"]]])
+        XCTAssertEqual(out["messages"]?.asArray?.count, 3)
+    }
+
+    func testStrippingKeepsMemberOrderAndComposesWithModelReplacement() throws {
+        let raw = messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [thinking("x", openAISignature), ["type": "text", "text": "ok"]]],
+            ["role": "user", "content": "go"],
+        ], extra: ["metadata": ["user_id": "u"], "stream": true])
+        let out = try forwarded(raw, model: .named("claude-opus-4-1"))
+        let text = String(decoding: out, as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix(#"{"model":"claude-opus-4-1","max_tokens":1024,"messages":["#), text)
+        XCTAssertTrue(text.hasSuffix(#","metadata":{"user_id":"u"},"stream":true}"#), text)
+        let json = try JSONValue(data: out)
+        XCTAssertEqual(json["model"], "claude-opus-4-1")
+        XCTAssertEqual(json["messages"]?[1]?["content"], [["type": "text", "text": "ok"]])
+        XCTAssertFalse(text.contains("mgr1."))
+    }
+
+    func testNonJSONBodyWithAMarkerIsForwardedUnchanged() throws {
+        for raw in [Data("not json mgr1.openai.x".utf8), Data(#"{"signature":"" broken"#.utf8),
+                    Data([0xFF, 0x6D, 0x67, 0x72, 0x31, 0x2E])] {
+            XCTAssertEqual(try forwarded(raw), raw)
+        }
+    }
+
+    func testCountTokensIsStrippedToo() throws {
+        let raw = messagesBody([
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": [thinking("x", geminiSignature), ["type": "text", "text": "ok"]]],
+        ])
+        let out = try JSONValue(data: try forwarded(raw, path: "/v1/messages/count_tokens"))
+        XCTAssertEqual(out["messages"]?[1]?["content"], [["type": "text", "text": "ok"]])
+    }
+
+    func testOtherEndpointsAndMethodsAreNeverStripped() throws {
+        let raw = messagesBody([["role": "assistant", "content": [thinking("x", openAISignature)]]])
+        for (path, method) in [("/v1/messages/batches", "POST"), ("/api/event_logging/batch", "POST"),
+                               ("/v1/messages", "PUT")] {
+            let out = try adapter.upstreamRequest(request(path: path, method: method, body: raw),
+                                                  target: target(.clientOwn))
+            XCTAssertEqual(out.body, raw, path)
+        }
+    }
+
     // MARK: Outcome
 
     private func headers(_ pairs: [(String, String)]) -> HTTPHeaders { HTTPHeaders(pairs) }
