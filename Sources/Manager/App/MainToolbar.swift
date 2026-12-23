@@ -8,15 +8,33 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
     static let modelItem = NSToolbarItem.Identifier("claudeModel")
     static let usageItem = NSToolbarItem.Identifier("claudeUsage")
     static let rootItem = NSToolbarItem.Identifier("sessionRoot")
+    static let routeItem = NSToolbarItem.Identifier("claudeRoute")
 
     let toolbar = NSToolbar(identifier: "ManagerMainToolbar")
     let popup = NSPopUpButton(frame: .zero, pullsDown: false)
     let usageLabel = NSTextField(labelWithString: "")
     let rootPicker = RootPicker()
+    /// The app-default account route, which every terminal without its own route follows.
+    let routePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let coordinator = ModelCoordinator.shared
+    /// What the route menu was last built from; the gateway's change notification also fires
+    /// for usage and cooldowns, which this menu doesn't show.
+    private var routeShown: RoutingConfig?
+    private var gatewayObserver: NSObjectProtocol?
 
     override init() {
         super.init()
+        routePopup.controlSize = .small
+        routePopup.font = .systemFont(ofSize: 12)
+        routePopup.target = self
+        routePopup.action = #selector(chooseRoute(_:))
+        routePopup.toolTip = "Which accounts serve Claude Code in terminals that don't pick their own"
+        syncRoute()
+        gatewayObserver = NotificationCenter.default.addObserver(
+            forName: GatewayController.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncRoute() }
+        }
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: 12)
         popup.target = self
@@ -33,6 +51,34 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
+    }
+
+    deinit {
+        if let gatewayObserver { NotificationCenter.default.removeObserver(gatewayObserver) }
+    }
+
+    /// Rebuild the route menu when the routes or the default changed, and select the default.
+    private func syncRoute() {
+        let routing = GatewayController.shared.routing
+        guard routing != routeShown else { return }
+        routeShown = routing
+        routePopup.menu = RouteMenu.build(routing: routing, defaultTitle: nil, servingPane: nil)
+        RouteMenu.select(routing.defaultSelection, in: routePopup)
+    }
+
+    @objc private func chooseRoute(_ sender: Any?) {
+        guard let item = routePopup.selectedItem else { return }
+        let gateway = GatewayController.shared
+        switch item.tag {
+        case RouteMenu.editTag:
+            RouteMenu.select(gateway.routing.defaultSelection, in: routePopup)
+            gateway.onEditRoutes?()
+        case RouteMenu.accountsTag:
+            RouteMenu.select(gateway.routing.defaultSelection, in: routePopup)
+            gateway.onShowAccounts?()
+        default:
+            if let s = RouteMenu.selection(of: item) { gateway.setDefault(s) }
+        }
     }
 
     /// Rebuild from the current profiles and select the global choice.
@@ -58,7 +104,7 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.rootItem, .flexibleSpace, Self.usageItem, Self.modelItem]
+        [Self.rootItem, .flexibleSpace, Self.usageItem, Self.routeItem, Self.modelItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -79,6 +125,14 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
             item.label = "Usage"
             item.paletteLabel = "Claude Usage"
             item.view = usageLabel
+            return item
+        }
+        if id == Self.routeItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Route"
+            item.paletteLabel = "Route"
+            item.toolTip = routePopup.toolTip
+            item.view = routePopup
             return item
         }
         guard id == Self.modelItem else { return nil }

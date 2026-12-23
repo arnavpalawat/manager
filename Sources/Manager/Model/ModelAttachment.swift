@@ -20,7 +20,9 @@ final class ModelAttachment: NSObject {
     let paneID: PaneID
     let popup = NSPopUpButton(frame: .zero, pullsDown: false)
     let queuedLabel = NSTextField(labelWithString: "switch queued")
-    /// Holds the label and popup; the status bar places it.
+    /// This terminal's account route (its own, or the app default).
+    let routePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// Holds the label and popups; the status bar places it.
     let view: NSStackView
 
     /// nil = follow the global (toolbar) choice.
@@ -47,11 +49,21 @@ final class ModelAttachment: NSObject {
     private weak var pane: TermPane?
     private let coordinator = ModelCoordinator.shared
     static let claudeProcessName = "claude"
+    /// What the route menu was last built from. The gateway's change notification also fires
+    /// for usage and cooldowns; the menu is rebuilt only when something it shows moved.
+    private var routeShown: RouteMenuState?
+    private var gatewayObserver: NSObjectProtocol?
+
+    private struct RouteMenuState: Equatable {
+        var routing: RoutingConfig
+        var override: RouteSelection?
+        var served: Bool
+    }
 
     init(pane: TermPane) {
         self.pane = pane
         paneID = pane.paneID
-        view = NSStackView(views: [askLabel, switchNowButton, nextLaunchButton, queuedLabel, popup])
+        view = NSStackView(views: [askLabel, switchNowButton, nextLaunchButton, queuedLabel, routePopup, popup])
         // The terminal was spawned with the global config (see ModelCoordinator.sessionEnvironment).
         applied = coordinator.launchConfig(for: coordinator.global, pane: pane.paneID)
         live = applied.orchestrator
@@ -80,13 +92,31 @@ final class ModelAttachment: NSObject {
         askLabel.isHidden = true
         switchNowButton.action = #selector(switchNow)
         nextLaunchButton.action = #selector(onNextLaunch)
+        routePopup.controlSize = .mini
+        routePopup.font = font
+        routePopup.isBordered = false
+        routePopup.target = self
+        routePopup.action = #selector(chooseRoute(_:))
+        routePopup.toolTip = "Accounts that serve claude in this terminal. Changing between routes applies to "
+            + "the running session's next request; switching between Direct and a route applies the next time "
+            + "claude starts here."
         view.orientation = .horizontal
         view.spacing = 6
         rebuildMenu()
+        syncRouteMenu()
+        // Launch file and status line already follow the gateway through ModelCoordinator;
+        // this only keeps the dropdown current.
+        gatewayObserver = NotificationCenter.default.addObserver(
+            forName: GatewayController.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncRouteMenu() }
+        }
         coordinator.register(self)
     }
 
     func stop() {
+        if let gatewayObserver { NotificationCenter.default.removeObserver(gatewayObserver) }
+        gatewayObserver = nil
         pending = nil
         asking = nil
         sendToTerminal = nil
@@ -118,6 +148,40 @@ final class ModelAttachment: NSObject {
             setOverride(nil)
         default:
             if let s = ModelMenu.selection(of: item) { setOverride(s) }
+        }
+    }
+
+    /// Rebuild the route menu if the routes, the default, this pane's route or whether the
+    /// gateway is serving it changed, and show this pane's route.
+    private func syncRouteMenu() {
+        let gateway = GatewayController.shared
+        let state = RouteMenuState(routing: gateway.routing, override: gateway.override(for: paneID),
+                                   served: RouteMenu.isServed(paneID))
+        guard state != routeShown else { return }
+        routeShown = state
+        let d = "Default · " + state.routing.displayName(state.routing.defaultSelection)
+        routePopup.menu = RouteMenu.build(routing: state.routing, defaultTitle: d, servingPane: paneID)
+        RouteMenu.select(state.override, in: routePopup)
+    }
+
+    @objc private func chooseRoute(_ sender: Any?) {
+        guard let item = routePopup.selectedItem else { return }
+        defer { pane?.focusContent() } // the popup took the click; hand the keyboard back
+        let gateway = GatewayController.shared
+        switch item.tag {
+        case RouteMenu.defaultTag:
+            gateway.setOverride(nil, for: paneID)
+        case RouteMenu.skipTag:
+            RouteMenu.select(gateway.override(for: paneID), in: routePopup)
+            gateway.skipServingAccount(for: paneID)
+        case RouteMenu.editTag:
+            RouteMenu.select(gateway.override(for: paneID), in: routePopup)
+            gateway.onEditRoutes?()
+        case RouteMenu.accountsTag:
+            RouteMenu.select(gateway.override(for: paneID), in: routePopup)
+            gateway.onShowAccounts?()
+        default:
+            if let s = RouteMenu.selection(of: item) { gateway.setOverride(s, for: paneID) }
         }
     }
 
