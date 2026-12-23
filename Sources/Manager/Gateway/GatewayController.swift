@@ -219,7 +219,8 @@ final class GatewayController {
         case .failedOver:
             break // the following .served and .health carry everything a view shows
         case .usage(let account, let sample):
-            if usage[account] == sample { return }
+            // Every reply carries a sample with a new timestamp; only new numbers are news.
+            if usage[account]?.windows == sample.windows { return }
             usage[account] = sample
         case .health(let state):
             health = state

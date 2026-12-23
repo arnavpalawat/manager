@@ -37,6 +37,7 @@ final class ModelCoordinator {
     private struct Weak { weak var value: ModelAttachment? }
     private var keyMonitor: Any?
     private var gatewayObserver: NSObjectProtocol?
+    private var writtenStatus: [PaneID: String] = [:]
     private var timer: DispatchSourceTimer?
 
     private init() {
@@ -153,13 +154,23 @@ final class ModelCoordinator {
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// Usage and gateway updates arrive per request, for every terminal at once; the file is
+    /// rewritten only when its text actually changes.
     func writeStatus(for a: ModelAttachment) {
         guard integrationReady else { return }
-        try? runtime.writeStatus(statusText(for: a), for: a.paneID)
+        let text = statusText(for: a)
+        guard writtenStatus[a.paneID] != text else { return }
+        do {
+            try runtime.writeStatus(text, for: a.paneID)
+            writtenStatus[a.paneID] = text
+        } catch {
+            writtenStatus[a.paneID] = nil
+        }
     }
 
     func unregister(_ pane: PaneID) {
         attachments[pane] = nil
+        writtenStatus[pane] = nil
         runtime.removePane(pane)
         GatewayController.shared.removePane(pane)
     }
