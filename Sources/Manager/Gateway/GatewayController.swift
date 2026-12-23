@@ -28,6 +28,11 @@ final class GatewayController {
     private(set) var paths = AccountPaths(root: FileManager.default.temporaryDirectory)
     private(set) var secrets: SecretStore = InMemorySecretStore()
 
+    /// Opens the route editor and the Accounts window (set by the app delegate, which owns
+    /// the windows); route menus call these.
+    var onEditRoutes: (() -> Void)?
+    var onShowAccounts: (() -> Void)?
+
     private var overrides: [PaneID: RouteSelection] = [:]
     private var store: JSONStore?
     private var server: GatewayServer?
